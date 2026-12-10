@@ -1,0 +1,365 @@
+<script>
+'use strict';
+/* ===== Utilidades ===== */
+const $ = (s, r) => (r || document).querySelector(s);
+const $$ = (s, r) => Array.from((r || document).querySelectorAll(s));
+const esc = s => String(s == null ? '' : s).replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+const N = x => { const n = Number(x); return isFinite(n) ? n : 0; };
+const clamp = (n, a, b) => Math.max(a, Math.min(b, n));
+const gs = n => (N(n) < 0 ? '-' : '') + Math.abs(Math.round(N(n))).toString().replace(/\B(?=(\d{3})+(?!\d))/g, '.');
+const money = n => gs(n) + ' ' + (S.cfg.Moneda || 'Gs.');
+const qty = n => String(Math.round(N(n) * 1000) / 1000).replace('.', ',');
+const pad2 = n => String(n).padStart(2, '0');
+const isoDate = d => d.getFullYear() + '-' + pad2(d.getMonth() + 1) + '-' + pad2(d.getDate());
+const today = () => isoDate(new Date());
+const daysAgo = n => isoDate(new Date(Date.now() - n * 86400000));
+const short = f => String(f || '').slice(0, 16).replace('T', ' ');
+const parseJSON = (s, d) => { try { return JSON.parse(s); } catch (e) { return d; } };
+
+/* ===== Estado ===== */
+const S = {
+  token: null, view: 'panel', tab: {}, cfg: {}, prods: [], clientes: [], provs: [], listas: [], preciosLista: [], promos: [], recetas: [],
+  cart: [], venta: { clienteId: 'CLI-0000', lista: 'Minorista', descG: 0, pagos: [{ metodo: 'Efectivo', monto: 0, auto: true }], obs: '' },
+  doc: { compra: { proveedorId: '', factura: '', obs: '', items: [] }, orden: { proveedorId: '', obs: '', items: [] } }
+};
+const byCode = c => S.prods.find(p => p.Codigo === c);
+const metodos = () => String(S.cfg.MetodosPago || 'Efectivo,Transferencia').split(',').map(s => s.trim()).filter(Boolean);
+
+/* ===== Servidor ===== */
+let pending = 0;
+function bar(on) { pending += on ? 1 : -1; $('#bar').style.width = pending > 0 ? '70%' : '0'; }
+function call(action, payload) {
+  bar(true);
+  return new Promise((resolve, reject) => {
+    google.script.run
+      .withSuccessHandler(r => {
+        bar(false);
+        if (r && r.ok) return resolve(r.data);
+        if (r && r.error === 'SESION') { showLogin('La sesión venció. Ingresá de nuevo.'); return reject(new Error('Sesión vencida')); }
+        reject(new Error(r ? r.error : 'Sin respuesta'));
+      })
+      .withFailureHandler(e => { bar(false); reject(new Error(e && e.message ? e.message : String(e))); })
+      .api(S.token, action, payload || {});
+  });
+}
+async function load() {
+  const b = await call('bootstrap');
+  S.cfg = b.cfg; S.prods = b.productos; S.clientes = b.clientes; S.provs = b.proveedores;
+  S.listas = b.listas; S.preciosLista = b.preciosLista; S.promos = b.promos; S.recetas = b.recetas;
+  $('#dl-prods').innerHTML = S.prods.filter(p => p.Activo !== 'NO').map(p => `<option value="${esc(p.Codigo)} — ${esc(p.Nombre)}"></option>`).join('');
+}
+/* Ejecuta una acción mostrando errores como aviso. Devuelve undefined si falló. */
+async function act(fn) {
+  try { return await fn(); } catch (e) { toast(e.message, true); }
+}
+
+/* ===== Avisos y ventanas ===== */
+function toast(msg, err) {
+  const d = document.createElement('div');
+  if (err) d.className = 'err';
+  d.textContent = msg;
+  $('#toast').appendChild(d);
+  setTimeout(() => d.remove(), err ? 6000 : 3000);
+}
+function openModal(html, wide, onClose) {
+  const m = $('#modal');
+  m.innerHTML = `<div class="box ${wide ? 'wide' : ''}">${html}</div>`;
+  m.classList.add('on');
+  m._onClose = onClose || null;
+}
+function closeModal() {
+  const m = $('#modal');
+  m.classList.remove('on');
+  m.innerHTML = '';
+  if (m._onClose) { const f = m._onClose; m._onClose = null; f(); }
+}
+$('#modal').addEventListener('mousedown', e => { if (e.target.id === 'modal') closeModal(); });
+document.addEventListener('keydown', e => { if (e.key === 'Escape' && $('#modal').classList.contains('on')) closeModal(); });
+
+function askConfirm(msg) { return Promise.resolve(window.confirm(msg)); }
+
+/* ===== Formularios genéricos ===== */
+function fieldHTML(f, v) {
+  let inp;
+  const id = 'f_' + f.k;
+  if (f.options) {
+    inp = `<select id="${id}">` + f.options.map(o => {
+      const ov = typeof o === 'object' ? o.v : o, ol = typeof o === 'object' ? o.l : o;
+      return `<option value="${esc(ov)}" ${String(ov) === String(v) ? 'selected' : ''}>${esc(ol)}</option>`;
+    }).join('') + '</select>';
+  } else if (f.type === 'textarea') {
+    inp = `<textarea id="${id}" rows="2">${esc(v)}</textarea>`;
+  } else if (f.type === 'prod') {
+    inp = `<input id="${id}" list="dl-prods" value="${esc(v)}" placeholder="Código o nombre">`;
+  } else {
+    inp = `<input id="${id}" type="${f.type || 'text'}" value="${esc(v)}" ${f.list ? `list="${f.list}"` : ''} ${f.ro ? 'readonly' : ''} ${f.step ? `step="${f.step}"` : ''} ${f.min !== undefined ? `min="${f.min}"` : ''}>`;
+  }
+  return `<label class="fld ${f.full ? 'full' : ''}"><span>${esc(f.label)}</span>${inp}${f.extra || ''}</label>`;
+}
+function formHTML(fields, vals) {
+  return '<div class="form">' + fields.map(f => fieldHTML(f, vals[f.k] !== undefined ? vals[f.k] : (f.def !== undefined ? f.def : ''))).join('') + '</div>';
+}
+function readForm(fields) {
+  const o = {};
+  fields.forEach(f => {
+    const el = $('#f_' + f.k);
+    if (!el) return;
+    o[f.k] = f.type === 'number' ? (el.value === '' ? '' : Number(el.value)) : el.value.trim();
+  });
+  return o;
+}
+/* Abre un formulario modal. save(obj) debe devolver una promesa; si falla se muestra el error y no se cierra. */
+function openForm(title, fields, vals, save, opts) {
+  opts = opts || {};
+  openModal(`<h2>${esc(title)}</h2>${opts.intro || ''}<form id="gform">${formHTML(fields, vals || {})}
+    <div class="foot"><button type="button" onclick="closeModal()">Cancelar</button><button class="pri" id="gsave">${esc(opts.saveLabel || 'Guardar')}</button></div></form>`, opts.wide);
+  $('#gform').addEventListener('submit', async e => {
+    e.preventDefault();
+    const btn = $('#gsave');
+    btn.disabled = true;
+    try {
+      await save(readForm(fields));
+      closeModal();
+    } catch (err) { toast(err.message, true); }
+    btn.disabled = false;
+  });
+  const first = $('#gform input:not([readonly]),#gform select');
+  if (first) first.focus();
+  if (opts.after) opts.after();
+}
+
+/* ===== Tablas ===== */
+function table(cols, rows, opts) {
+  opts = opts || {};
+  if (!rows.length) return `<div class="card muted center">${esc(opts.empty || 'Sin datos')}</div>`;
+  return `<div class="tw" ${opts.max ? `style="max-height:${opts.max}"` : ''}><table><thead><tr>${cols.map(c => `<th class="${c.r ? 'r' : ''}">${esc(c.h)}</th>`).join('')}</tr></thead><tbody>` +
+    rows.map((r, i) => `<tr class="${opts.rowCls ? opts.rowCls(r) : ''}">${cols.map(c => `<td class="${c.r ? 'r' : ''} ${c.nw ? 'nowrap' : ''}">${c.f(r, i)}</td>`).join('')}</tr>`).join('') + '</tbody></table></div>';
+}
+const badge = (t, c) => `<span class="badge ${c || ''}">${esc(t)}</span>`;
+const estadoBadge = e => badge(e, e === 'Activa' || e === 'Recibida' ? 'g' : e === 'Anulada' || e === 'Cancelada' ? 'r' : 'y');
+
+/* ===== CSV ===== */
+function parseCSV(text) {
+  text = text.replace(/^﻿/, '');
+  const first = text.split(/\r?\n/)[0] || '';
+  const sep = (first.match(/;/g) || []).length > (first.match(/,/g) || []).length ? ';' : ',';
+  const rows = [];
+  let row = [], cur = '', q = false;
+  for (let i = 0; i < text.length; i++) {
+    const c = text[i];
+    if (q) {
+      if (c === '"') { if (text[i + 1] === '"') { cur += '"'; i++; } else q = false; } else cur += c;
+    } else if (c === '"') q = true;
+    else if (c === sep) { row.push(cur); cur = ''; }
+    else if (c === '\n' || c === '\r') { if (c === '\r' && text[i + 1] === '\n') i++; row.push(cur); rows.push(row); row = []; cur = ''; }
+    else cur += c;
+  }
+  if (cur !== '' || row.length) { row.push(cur); rows.push(row); }
+  return rows.filter(r => r.some(v => String(v).trim() !== ''));
+}
+function toCSV(cols, rows) {
+  const cell = v => { v = v == null ? '' : String(v); return /[",;\n\r]/.test(v) ? '"' + v.replace(/"/g, '""') + '"' : v; };
+  return '﻿' + [cols].concat(rows).map(r => r.map(cell).join(',')).join('\r\n');
+}
+function download(name, text, type) {
+  const a = document.createElement('a');
+  a.href = URL.createObjectURL(new Blob([text], { type: type || 'text/csv;charset=utf-8' }));
+  a.download = name;
+  document.body.appendChild(a); a.click(); a.remove();
+  setTimeout(() => URL.revokeObjectURL(a.href), 2000);
+}
+
+/* ===== Código de barras (Code 128-B) ===== */
+const C128 = ['212222', '222122', '222221', '121223', '121322', '131222', '122213', '122312', '132212', '221213', '221312', '231212', '112232', '122132', '122231', '113222', '123122', '123221', '223211', '221132', '221231', '213212', '223112', '312131', '311222', '321122', '321221', '312212', '322112', '322211', '212123', '212321', '232121', '111323', '131123', '131321', '112313', '132113', '132311', '211313', '231113', '231311', '112133', '112331', '132131', '113123', '113321', '133121', '313121', '211331', '231131', '213113', '213311', '213131', '311123', '311321', '331121', '312113', '312311', '332111', '314111', '221411', '431111', '111224', '111422', '121124', '121421', '141122', '141221', '112214', '112412', '122114', '122411', '142112', '142211', '241211', '221114', '413111', '241112', '134111', '111242', '121142', '121241', '114212', '124112', '124211', '411212', '421112', '421211', '212141', '214121', '412121', '111143', '111341', '131141', '114113', '114311', '411113', '411311', '113141', '114131', '311141', '411131', '211412', '211214', '211232', '2331112'];
+function code128svg(text, h) {
+  const s = String(text || '').replace(/[^\x20-\x7e]/g, '');
+  if (!s) return '';
+  const vals = [104];
+  let chk = 104;
+  for (let i = 0; i < s.length; i++) { const v = s.charCodeAt(i) - 32; vals.push(v); chk += v * (i + 1); }
+  vals.push(chk % 103, 106);
+  let x = 10, rects = '';
+  vals.forEach(v => {
+    const pat = C128[v];
+    for (let i = 0; i < pat.length; i++) {
+      const w = +pat[i];
+      if (i % 2 === 0) rects += `<rect x="${x}" y="0" width="${w}" height="${h || 40}"/>`;
+      x += w;
+    }
+  });
+  return `<svg xmlns="http://www.w3.org/2000/svg" class="bc" viewBox="0 0 ${x + 10} ${h || 40}" preserveAspectRatio="none" shape-rendering="crispEdges">${rects}</svg>`;
+}
+function ean13() {
+  let d = '2';
+  for (let i = 0; i < 11; i++) d += Math.floor(Math.random() * 10);
+  let sum = 0;
+  for (let i = 0; i < 12; i++) sum += Number(d[i]) * (i % 2 ? 3 : 1);
+  return d + ((10 - sum % 10) % 10);
+}
+
+/* ===== Escáner con cámara (si el navegador lo permite) ===== */
+let scanStream = null;
+function stopScan() { if (scanStream) { scanStream.getTracks().forEach(t => t.stop()); scanStream = null; } }
+async function scanCamera(onCode) {
+  if (!('BarcodeDetector' in window) || !navigator.mediaDevices) {
+    return toast('Este navegador no permite escanear con la cámara. Usá un lector USB/Bluetooth (funciona como teclado) o escribí el código.', true);
+  }
+  try {
+    scanStream = await navigator.mediaDevices.getUserMedia({ video: { facingMode: 'environment' } });
+  } catch (e) {
+    return toast('No se pudo abrir la cámara (permiso denegado o bloqueada por el navegador). Usá un lector o escribí el código.', true);
+  }
+  openModal('<h2>Escanear código</h2><video id="scanv" autoplay playsinline muted></video><div class="foot"><button onclick="closeModal()">Cerrar</button></div>', false, stopScan);
+  const v = $('#scanv');
+  v.srcObject = scanStream;
+  const det = new BarcodeDetector({ formats: ['code_128', 'ean_13', 'ean_8', 'upc_a', 'upc_e', 'code_39'] });
+  const tick = async () => {
+    if (!scanStream) return;
+    try {
+      const r = await det.detect(v);
+      if (r.length) { const code = r[0].rawValue; closeModal(); onCode(code); return; }
+    } catch (e) { /* fotograma no listo */ }
+    setTimeout(tick, 250);
+  };
+  tick();
+}
+
+/* ===== Impresión ===== */
+function printHTML(html, cls) {
+  const pa = $('#printArea');
+  pa.className = cls || '';
+  pa.innerHTML = html;
+  setTimeout(() => { window.print(); }, 60);
+}
+
+/* ===== Búsqueda de productos ===== */
+function resolveProd(val) {
+  val = String(val || '').trim();
+  if (!val) return null;
+  const code = val.split(' — ')[0].trim();
+  const low = code.toLowerCase();
+  return S.prods.find(p => p.Codigo === code || p.CodigoBarras === code) ||
+    S.prods.find(p => p.Codigo.toLowerCase() === low || String(p.CodigoBarras).toLowerCase() === low) ||
+    S.prods.find(p => p.Nombre.toLowerCase() === val.toLowerCase()) || null;
+}
+function searchProds(text, max) {
+  const t = String(text || '').toLowerCase().trim();
+  if (!t) return [];
+  return S.prods.filter(p => p.Activo !== 'NO' && (p.Codigo.toLowerCase().includes(t) || String(p.CodigoBarras).toLowerCase().includes(t) || p.Nombre.toLowerCase().includes(t))).slice(0, max || 8);
+}
+/* Conecta un campo de búsqueda con sugerencias. onPick(producto). onMiss(texto) si Enter y no hay coincidencia. */
+function attachSearch(input, sug, onPick, onMiss) {
+  let items = [], sel = -1;
+  const hide = () => { sug.innerHTML = ''; sug.hidden = true; items = []; sel = -1; };
+  const paint = () => {
+    sug.innerHTML = items.map((p, i) => `<div data-i="${i}" class="${i === sel ? 'sel' : ''}"><span>${esc(p.Nombre)} <span class="muted">${esc(p.Codigo)}</span></span><span class="nowrap">${gs(p.Precio)} · stock ${qty(p.Stock)}</span></div>`).join('');
+    sug.hidden = !items.length;
+  };
+  input.addEventListener('input', () => { items = searchProds(input.value); sel = items.length ? 0 : -1; paint(); });
+  input.addEventListener('keydown', e => {
+    if (e.key === 'ArrowDown' && items.length) { sel = (sel + 1) % items.length; paint(); e.preventDefault(); }
+    else if (e.key === 'ArrowUp' && items.length) { sel = (sel - 1 + items.length) % items.length; paint(); e.preventDefault(); }
+    else if (e.key === 'Escape') hide();
+    else if (e.key === 'Enter') {
+      e.preventDefault();
+      const exact = resolveProd(input.value);
+      const val = input.value;
+      const p = exact && (exact.Codigo === val.trim() || exact.CodigoBarras === val.trim()) ? exact : (items[sel] || exact);
+      input.value = ''; hide();
+      if (p) onPick(p); else if (val.trim() && onMiss) onMiss(val.trim());
+    }
+  });
+  sug.addEventListener('mousedown', e => {
+    const d = e.target.closest('[data-i]');
+    if (d) { const p = items[+d.dataset.i]; input.value = ''; hide(); onPick(p); input.focus(); e.preventDefault(); }
+  });
+  input.addEventListener('blur', () => setTimeout(hide, 150));
+}
+
+/* ===== Precios y promociones (misma lógica que el servidor) ===== */
+function priceFor(p, lista) {
+  const ov = S.preciosLista.find(x => x.Lista === lista && x.Codigo === p.Codigo);
+  if (ov && N(ov.Precio) > 0) return Math.round(N(ov.Precio));
+  const l = S.listas.find(x => x.Nombre === lista);
+  return Math.round(N(p.Precio) * (1 + (l ? N(l.Porcentaje) : 0) / 100));
+}
+function promoFor(p, cant, precio) {
+  const hoy = today();
+  let best = { desc: 0, nombre: '' };
+  S.promos.forEach(pr => {
+    if (pr.Activa !== 'SI') return;
+    if (pr.Desde && hoy < pr.Desde) return;
+    if (pr.Hasta && hoy > pr.Hasta) return;
+    const ap = pr.Alcance === 'Todo' || (pr.Alcance === 'Producto' && pr.Valor === p.Codigo) ||
+      (pr.Alcance === 'Categoria' && String(pr.Valor).toLowerCase() === String(p.Categoria).toLowerCase());
+    if (!ap || cant < N(pr.MinCant)) return;
+    let d;
+    if (N(pr.Lleva) > 0 && N(pr.Lleva) > N(pr.Paga)) d = Math.floor(cant / N(pr.Lleva)) * (N(pr.Lleva) - N(pr.Paga)) * precio;
+    else d = cant * precio * N(pr.Porcentaje) / 100;
+    d = Math.round(d);
+    if (d > best.desc) best = { desc: d, nombre: pr.Nombre };
+  });
+  return best;
+}
+
+/* ===== Navegación ===== */
+const NAV = [
+  ['panel', 'Panel'], ['vender', 'Vender'], ['ventas', 'Ventas'], ['compras', 'Compras'], ['inventario', 'Inventario'],
+  ['productos', 'Productos'], ['clientes', 'Clientes'], ['proveedores', 'Proveedores'], ['promos', 'Precios y promos'],
+  ['reportes', 'Reportes'], ['datos', 'Datos y respaldo'], ['config', 'Configuración']
+];
+const VIEWS = {};
+function drawNav() {
+  $('#nav').innerHTML = `<div class="brand">${esc(S.cfg.Negocio || 'Control de Stock')}</div>` +
+    NAV.map(([k, l], i) => (i === 5 || i === 8 ? '<div class="sp"></div>' : '') + `<a data-v="${k}" class="${S.view === k ? 'on' : ''}">${l}</a>`).join('') +
+    '<div class="sp"></div><a data-v="_salir">Salir</a>';
+}
+$('#nav').addEventListener('click', e => {
+  const a = e.target.closest('a');
+  if (!a) return;
+  if (a.dataset.v === '_salir') { S.token = null; showLogin(''); return; }
+  go(a.dataset.v);
+});
+async function go(view) {
+  S.view = view;
+  stopScan();
+  drawNav();
+  const main = $('#main');
+  main.innerHTML = '<p class="muted">Cargando…</p>';
+  try { await VIEWS[view](main); } catch (e) { if (e.message !== 'Sesión vencida') main.innerHTML = `<div class="card bad">${esc(e.message)}</div>`; }
+}
+function tabsHTML(key, items, cur) {
+  return `<div class="tabs">${items.map(([k, l]) => `<button data-tab="${k}" class="${cur === k ? 'on' : ''}">${l}</button>`).join('')}</div>`;
+}
+function bindTabs(root, key, rerender) {
+  $$('[data-tab]', root).forEach(b => b.addEventListener('click', () => { S.tab[key] = b.dataset.tab; rerender(); }));
+}
+
+/* ===== Acceso ===== */
+function showLogin(msg) {
+  $('#app').hidden = true;
+  $('#login').hidden = false;
+  $('#loginErr').textContent = msg || '';
+  $('#code').value = '';
+  closeModal();
+  $('#code').focus();
+}
+$('#loginForm').addEventListener('submit', e => {
+  e.preventDefault();
+  const btn = $('#loginBtn');
+  btn.disabled = true;
+  bar(true);
+  google.script.run
+    .withSuccessHandler(async r => {
+      bar(false); btn.disabled = false;
+      if (!r.ok) { $('#loginErr').textContent = r.error; return; }
+      S.token = r.token;
+      try { await load(); } catch (err) { $('#loginErr').textContent = err.message; return; }
+      $('#login').hidden = true; $('#app').hidden = false;
+      go(S.view || 'panel');
+      if (r.codigoPorDefecto) toast('Estás usando el código inicial. Cambialo en Configuración.', true);
+    })
+    .withFailureHandler(err => { bar(false); btn.disabled = false; $('#loginErr').textContent = err.message; })
+    .login($('#code').value);
+});
+</script>

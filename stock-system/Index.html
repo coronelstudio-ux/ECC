@@ -1,0 +1,38 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+<base target="_top">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Control de Stock</title>
+<?!= include('Styles') ?>
+</head>
+<body>
+<div id="bar"></div>
+
+<section id="login">
+  <form class="box" id="loginForm" autocomplete="off">
+    <h2 class="center">Control de Stock</h2>
+    <p class="muted center">Ingresá el código de acceso</p>
+    <input id="code" type="password" inputmode="numeric" autofocus aria-label="Código de acceso">
+    <button class="pri" style="width:100%" id="loginBtn">Entrar</button>
+    <p id="loginErr" class="bad center"></p>
+  </form>
+</section>
+
+<div id="app" hidden>
+  <nav id="nav"></nav>
+  <main id="main"></main>
+</div>
+
+<div id="modal"></div>
+<div id="toast"></div>
+<div id="printArea"></div>
+<datalist id="dl-prods"></datalist>
+
+<?!= include('ClientCore') ?>
+<?!= include('ClientSales') ?>
+<?!= include('ClientStock') ?>
+<?!= include('ClientAdmin') ?>
+</body>
+</html>

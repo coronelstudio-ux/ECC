@@ -1,0 +1,64 @@
+'use strict';
+/** Mock en memoria de SpreadsheetApp y servicios de Apps Script para probar Code.gs. */
+const fs = require('fs');
+const path = require('path');
+const vm = require('vm');
+const crypto = require('crypto');
+
+function makeSheet(name) {
+  const grid = [];
+  const sh = {
+    name,
+    getLastRow() { let n = 0; grid.forEach((r, i) => { if (r && r.some(v => v !== '' && v !== undefined)) n = i + 1; }); return n; },
+    getMaxRows() { return 1000; },
+    setFrozenRows() {},
+    appendRow(r) { grid[sh.getLastRow()] = r.slice(); },
+    getRange(r, c, nr, nc) {
+      nr = nr || 1; nc = nc || 1;
+      const rng = {
+        getValues() { const out = []; for (let i = 0; i < nr; i++) { const row = []; for (let j = 0; j < nc; j++) { const v = (grid[r - 1 + i] || [])[c - 1 + j]; row.push(v === undefined ? '' : v); } out.push(row); } return out; },
+        setValues(vals) { vals.forEach((row, i) => { grid[r - 1 + i] = grid[r - 1 + i] || []; row.forEach((v, j) => { grid[r - 1 + i][c - 1 + j] = v; }); }); return rng; },
+        setValue(v) { grid[r - 1] = grid[r - 1] || []; grid[r - 1][c - 1] = v; return rng; },
+        clearContent() { for (let i = 0; i < nr; i++) for (let j = 0; j < nc; j++) { if (grid[r - 1 + i]) grid[r - 1 + i][c - 1 + j] = ''; } return rng; },
+        setFontWeight() { return rng; }, setBackground() { return rng; }, setNumberFormat() { return rng; }
+      };
+      return rng;
+    }
+  };
+  return sh;
+}
+
+function makeContext() {
+  const sheets = { 'Hoja 1': makeSheet('Hoja 1') };
+  const ss = {
+    getSheetByName: n => sheets[n] || null,
+    insertSheet: n => (sheets[n] = makeSheet(n)),
+    getSheets: () => Object.keys(sheets).map(k => sheets[k]),
+    deleteSheet: s => { delete sheets[s.name]; },
+    getId: () => 'x', getName: () => 'Control de Stock'
+  };
+  const cacheStore = {};
+  const ctx = {
+    console,
+    SpreadsheetApp: { openById: () => ss, getActiveSpreadsheet: () => ss },
+    PropertiesService: { getScriptProperties: () => ({ getProperty: () => null }) },
+    LockService: { getScriptLock: () => ({ waitLock() {}, releaseLock() {} }) },
+    CacheService: { getScriptCache: () => ({ get: k => cacheStore[k] || null, put: (k, v) => { cacheStore[k] = v; }, remove: k => { delete cacheStore[k]; } }) },
+    Utilities: {
+      formatDate(d, tz, pat) {
+        const p = n => String(n).padStart(2, '0');
+        const s = `${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())} ${p(d.getHours())}:${p(d.getMinutes())}:${p(d.getSeconds())}`;
+        return pat === 'yyyy-MM-dd' ? s.slice(0, 10) : s;
+      },
+      getUuid: () => crypto.randomUUID(),
+      computeDigest: (alg, str) => Array.from(crypto.createHash('sha256').update(str).digest()).map(b => (b > 127 ? b - 256 : b)),
+      DigestAlgorithm: { SHA_256: 'SHA_256' }, Charset: { UTF_8: 'UTF_8' }
+    }
+  };
+  vm.createContext(ctx);
+  vm.runInContext(fs.readFileSync(path.join(__dirname, '..', 'Code.gs'), 'utf8'), ctx);
+  return ctx;
+}
+
+
+module.exports = { makeContext };
