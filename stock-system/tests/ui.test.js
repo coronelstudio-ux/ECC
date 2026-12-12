@@ -1,11 +1,13 @@
 'use strict';
 /**
  * Prueba de punta a punta: abre la interfaz real en Chromium y reemplaza google.script.run
- * por el backend simulado (mock.js). Requiere Playwright.
+ * por el backend simulado (mock.js). El navegador usa un huso horario distinto al del servidor
+ * a propósito. Requiere Playwright.
  * Ejecutar: node stock-system/tests/ui.test.js [carpeta-capturas]
  */
 const fs = require('fs');
 const path = require('path');
+const vm = require('vm');
 const assert = require('assert');
 const { chromium } = require('playwright');
 const { makeContext } = require('./mock');
@@ -34,57 +36,80 @@ const STUB = `
 (async () => {
   const ctx = makeContext();
   ctx.setup();
-  const vmRun = require('vm');
+  let CODE = '1234';
+  const A = (action, p) => ctx.api(ctx.login(CODE).token, action, p);
+  const data = (action, p) => { const r = A(action, p); assert.ok(r.ok, `${action}: ${r.error}`); return r.data; };
+  const inCtx = code => vm.runInContext(code, ctx);
+  const prodSrv = c => data('bootstrap').productos.find(p => p.Codigo === c);
+
   const browser = await chromium.launch();
-  const page = await browser.newPage({ viewport: { width: 1280, height: 900 } });
+  const context = await browser.newContext({ viewport: { width: 1280, height: 900 }, timezoneId: 'Pacific/Auckland' });
+  const page = await context.newPage();
   page.setDefaultTimeout(6000);
   const errors = [];
   page.on('pageerror', e => errors.push('pageerror: ' + e.message));
   page.on('console', m => { if (m.type() === 'error') errors.push('console: ' + m.text()); });
   page.on('dialog', d => d.accept(d.type() === 'prompt' ? 'motivo de prueba' : undefined));
-  await page.exposeFunction('__call', (name, args) => {
-    const r = ctx[name](...args);
-    return JSON.parse(JSON.stringify(r));
-  });
+  await page.exposeFunction('__call', (name, args) => JSON.parse(JSON.stringify(ctx[name](...args))));
   const PRINT = 'window.__printed = 0; window.print = function () { window.__printed++; };';
   await page.setContent(buildHTML().replace('<head>', '<head><script>' + STUB + PRINT + '</script>'));
 
-  const step = async (name, fn) => { try { await fn(); console.log('  ok  ' + name); } catch (e) { console.error('FAIL  ' + name + '\n      ' + e.message.split('\n').slice(0, 6).join(' / ')); process.exitCode = 1; } };
+  const step = async (name, fn) => { try { await fn(); console.log('  ok  ' + name); } catch (e) { console.error('FAIL  ' + name + '\n      ' + e.message.split('\n').slice(0, 6).join(' / ')); process.exitCode = 1; await page.evaluate(() => closeModal()).catch(() => {}); } };
   const shot = async n => { if (shots) { fs.mkdirSync(shots, { recursive: true }); await page.screenshot({ path: path.join(shots, n + '.png') }); } };
-  const nav = async label => { await page.click(`nav a:has-text("${label}")`); await page.waitForTimeout(150); };
+  const nav = async label => { await page.click(`nav a:has-text("${label}")`); await page.waitForTimeout(200); };
+  const ventas = async tab => { await nav('Ventas'); await page.click(`#main [data-tab="${tab}"]`); await page.waitForTimeout(150); };
+  const blur = () => page.evaluate(() => document.activeElement && document.activeElement.blur());
   const noError = async () => { assert.strictEqual(await page.locator('#main .card.bad').count(), 0, 'la pantalla muestra un error: ' + (await page.locator('#main .card.bad').first().textContent().catch(() => ''))); };
+  const scan = async text => { await blur(); await page.keyboard.type(text); await page.keyboard.press('Enter'); };
 
   console.log('Control de Stock - interfaz');
-  await step('login: código incorrecto y correcto', async () => {
+  await step('login, operador y sin cámara', async () => {
     await page.fill('#code', '0000'); await page.click('#loginBtn');
     await page.waitForSelector('#loginErr:has-text("incorrecto")');
     await page.fill('#code', '1234'); await page.click('#loginBtn');
     await page.waitForSelector('#app:not([hidden])');
-    await page.waitForSelector('#main h2');
+    await page.waitForSelector('#opName');
+    await page.fill('#opName', 'María'); await page.click('#opForm button');
+    await page.waitForSelector('nav .op:has-text("María")');
+    assert.strictEqual(await page.locator('nav a:has-text("Vender")').count(), 0, 'Vender y Ventas ahora son una sola pantalla');
+    assert.strictEqual(await page.locator('nav a:has-text("Ventas")').count(), 1);
   });
 
-  await step('productos: alta desde el formulario', async () => {
+  await step('fechas: usa la hora del servidor aunque el dispositivo tenga otro huso', async () => {
+    const srv = inCtx('shiftDate(0)');
+    assert.strictEqual(await page.evaluate(() => today()), srv);
+    assert.strictEqual(await page.evaluate(() => daysAgo(1)), inCtx('shiftDate(1)'));
+  });
+
+  await step('productos: alta con margen sugerido', async () => {
     await nav('Productos');
     await page.click('#p_new');
     await page.fill('#f_Codigo', 'TAZ');
     await page.fill('#f_Nombre', 'Taza de cerámica');
     await page.fill('#f_Categoria', 'Cocina');
     await page.click('button:has-text("Generar código propio")');
-    const ean = await page.inputValue('#f_CodigoBarras');
-    assert.match(ean, /^\d{13}$/);
-    await page.fill('#f_Costo', '10000'); await page.fill('#f_Precio', '22000'); await page.fill('#f_StockMin', '3'); await page.fill('#f_StockInicial', '12');
+    assert.match(await page.inputValue('#f_CodigoBarras'), /^\d{13}$/);
+    await page.fill('#f_Costo', '10000');
+    assert.strictEqual(await page.inputValue('#f_Margen'), '40', 'margen sugerido de la configuración');
+    await page.click('button:has-text("Calcular precio de venta")');
+    assert.match(await page.inputValue('#f_Precio'), /^16[5-7]\d\d$/);
+    await page.fill('#f_Precio', '22000');
+    assert.match(await page.textContent('#mgnow'), /Margen actual: 55 %/);
+    await page.fill('#f_StockMin', '3'); await page.fill('#f_StockInicial', '12');
     await page.click('#gsave');
     await page.waitForSelector('#pl td:has-text("Taza de cerámica")');
     await shot('01-productos');
   });
   [['CAJ', 'Caja regalo', 5000, 5, 30], ['CIN', 'Cinta', 1000, 0, 50]].forEach(([c, n, p, iva, s]) => {
-    const r = ctx.api(ctx.login('1234').token, 'guardar', { tabla: 'Productos', data: { Codigo: c, Nombre: n, Categoria: 'Regalos', Costo: p / 2, Precio: p, IVA: iva, StockInicial: s, StockMin: 5 } });
+    const r = A('guardar', { tabla: 'Productos', data: { Codigo: c, Nombre: n, Categoria: 'Regalos', Costo: p / 2, Precio: p, IVA: iva, StockInicial: s, StockMin: 5 } });
     assert.ok(r.ok, r.error);
   });
   await page.evaluate(() => load());
 
-  await step('vender: escanear, pago mixto, ticket sin valor fiscal', async () => {
-    await nav('Vender');
+  await step('ventas: una sola pantalla, cobro mixto y ticket con operador', async () => {
+    await nav('Ventas');
+    assert.strictEqual(await page.locator('#main [data-tab="nueva"].on').count(), 1, 'abre en Nueva venta');
+    assert.strictEqual(await page.locator('button:has-text("Cámara")').count(), 0, 'sin lectura por cámara');
     await page.fill('#q', 'TAZ'); await page.press('#q', 'Enter');
     await page.fill('#q', 'caja'); await page.waitForSelector('.sug div'); await page.press('#q', 'Enter');
     await page.waitForSelector('#cartBox tr:has-text("Caja regalo")');
@@ -95,33 +120,93 @@ const STUB = `
     await page.fill('#pm_1', '12000');
     await page.fill('#pm_0', '25000');
     assert.match(await page.textContent('#paystat'), /Vuelto/);
-    await shot('02-vender');
+    await shot('02-ventas-nueva');
     await page.click('#cobrar');
     await page.waitForSelector('#modal.on .tk');
     const tk = await page.textContent('#modal .tk');
     assert.match(tk, /SIN VALOR FISCAL/);
     assert.match(tk, /001-001-0000001/);
+    assert.match(tk, /Atendió: María/);
     assert.match(tk, /Transferencia/);
-    assert.match(tk, /IVA 5% \/ 10%/);
+    assert.doesNotMatch(tk, /COPIA/, 'el original no lleva la leyenda COPIA');
     await shot('03-ticket');
     await page.click('#modal button:has-text("Imprimir")');
     await page.waitForFunction(() => window.__printed === 1);
     await page.click('#modal button:has-text("Cerrar")');
-    assert.strictEqual(ctx.api(ctx.login('1234').token, 'bootstrap', {}).data.productos.find(p => p.Codigo === 'TAZ').Stock, 11);
+    await page.waitForFunction(() => document.activeElement && document.activeElement.id === 'q');
+    assert.strictEqual(prodSrv('TAZ').Stock, 11);
+    assert.strictEqual(await page.evaluate(() => S.prods.find(p => p.Codigo === 'TAZ').Stock), 11, 'el stock local se actualiza sin recargar todo');
   });
 
-  await step('vender: sin stock suficiente muestra aviso', async () => {
-    await page.fill('#q', 'TAZ'); await page.press('#q', 'Enter');
+  await step('lector de códigos: escribe sin foco, Enter agrega, 3*código y código inexistente', async () => {
+    await scan('CIN');
+    await page.waitForSelector('#cartBox tr:has-text("Cinta")');
+    await scan('3*CIN');
+    assert.strictEqual(await page.inputValue('[data-f="cant"][data-i="0"]'), '4');
+    await scan('NOEXISTE99');
+    await page.waitForSelector('#toast .err:has-text("No existe")');
+    assert.strictEqual(await page.locator('#cartBox tbody tr').count(), 1);
+  });
+
+  await step('atajos y ventas en espera (F2, F4, F9)', async () => {
+    await page.press('body', 'F4');
+    await page.waitForSelector('#heldBox .chip');
+    assert.strictEqual(await page.locator('#cartBox tbody tr').count(), 0, 'el carrito quedó vacío');
+    await scan('TAZ');
+    await page.click('#heldBox [data-resume]');
+    await page.waitForSelector('#cartBox tr:has-text("Cinta")');
+    assert.strictEqual(await page.locator('#heldBox .chip').count(), 1, 'la venta actual pasó a espera al retomar la otra');
+    await blur(); await page.press('body', 'F2');
+    assert.strictEqual(await page.evaluate(() => document.activeElement.id), 'q');
+    await page.press('body', 'F9');
+    await page.waitForSelector('#modal.on .tk');
+    assert.match(await page.textContent('#modal .tk'), /Cinta/);
+    await page.click('#modal button:has-text("Cerrar")');
+    await page.click('#heldBox [data-drop]');
+    assert.strictEqual(await page.locator('#heldBox .chip').count(), 0);
+  });
+
+  await step('cobro rápido y aviso si cambió un precio mientras se vendía', async () => {
+    await scan('TAZ');
+    await page.click('[data-cash="50000"]');
+    assert.match(await page.textContent('#paystat'), /28\.000/);
+    await page.click('[data-cash="x"]');
+    assert.match(await page.textContent('#paystat'), /Pago completo/);
+    A('guardar', { tabla: 'Productos', data: { Codigo: 'TAZ', Precio: 23000 } });
+    await page.click('#cobrar');
+    await page.waitForSelector('#toast .err:has-text("Cambió el precio de")');
+    assert.strictEqual(await page.inputValue('[data-f="precio"][data-i="0"]'), '23000');
+    await page.click('#cobrar');
+    await page.waitForSelector('#modal.on .tk');
+    assert.match(await page.textContent('#modal .tk'), /23\.000/);
+    await page.click('#modal button:has-text("Cerrar")');
+    A('guardar', { tabla: 'Productos', data: { Codigo: 'TAZ', Precio: 22000 } });
+    await page.evaluate(() => syncProds());
+  });
+
+  await step('venta con stock insuficiente muestra el aviso del servidor', async () => {
+    await scan('TAZ');
     await page.fill('[data-f="cant"][data-i="0"]', '99');
     await page.click('#cobrar');
     await page.waitForSelector('#toast .err:has-text("Stock insuficiente")');
+    await page.click('#clear');
   });
 
-  await step('ventas: historial, detalle y devolución parcial', async () => {
-    await nav('Ventas');
+  await step('historial: búsqueda, copia del ticket y devolución parcial', async () => {
+    await ventas('hist');
     await page.waitForSelector('#vl td:has-text("001-001-0000001")');
-    await page.click('#vl button:has-text("Ver")');
+    const total = await page.locator('#vl tbody tr').count();
+    assert.ok(total >= 3);
+    await page.fill('#v_q', 'caja');
+    await page.waitForFunction(n => document.querySelectorAll('#vl tbody tr').length < n, total);
+    await page.fill('#v_q', 'zzzz-nada');
+    await page.waitForSelector('#vl:has-text("No hay ventas")');
+    await page.fill('#v_q', '0000001');
+    await page.waitForFunction(() => document.querySelectorAll('#vl tbody tr').length === 1);
+    await shot('04-historial');
+    await page.click('#vl tr:has-text("001-001-0000001") button');
     await page.waitForSelector('#modal .tk');
+    assert.match(await page.textContent('#modal .tk'), /COPIA/);
     await page.click('#modal button:has-text("Devolución")');
     await page.fill('[data-dev="TAZ"]', '1');
     await page.click('#dv_ok');
@@ -129,53 +214,70 @@ const STUB = `
     await page.waitForSelector('#vl .badge:has-text("Devolución parcial")');
   });
 
-  await step('compras: entrada, orden de compra y recepción', async () => {
-    ctx.api(ctx.login('1234').token, 'guardar', { tabla: 'Proveedores', data: { Nombre: 'Importadora Sol' } });
+  await step('compras: entrada con margen, orden y recepción parcial en dos entregas', async () => {
+    A('guardar', { tabla: 'Proveedores', data: { Nombre: 'Importadora Sol' } });
     await page.evaluate(() => load());
     await nav('Compras');
     await page.selectOption('#d_prov', { label: 'Importadora Sol' });
     await page.fill('#d_fac', 'F-100');
     await page.fill('#d_q', 'CIN'); await page.press('#d_q', 'Enter');
     await page.fill('[data-f="cant"][data-i="0"]', '20');
+    await page.fill('[data-f="costo"][data-i="0"]', '1500');
+    await page.waitForSelector('#dm_0:has-text("⚠")');
+    await page.fill('[data-f="costo"][data-i="0"]', '500');
+    assert.match(await page.textContent('#dm_0'), /50 %/);
     await page.click('#d_save');
     await page.waitForSelector('#toast:has-text("ingresada")');
-    await page.click('[data-tab="orden"]');
+    await page.click('#main [data-tab="orden"]');
     await page.selectOption('#d_prov', { label: 'Importadora Sol' });
     await page.fill('#d_q', 'TAZ'); await page.press('#d_q', 'Enter');
     await page.fill('[data-f="cant"][data-i="0"]', '6');
     await page.click('#d_save');
     await page.waitForSelector('#cb td:has-text("OC-00001")');
+    const stock0 = prodSrv('TAZ').Stock;
     await page.click('#cb button:has-text("Recibir")');
+    await page.fill('[data-rc="TAZ"]', '4');
+    await page.click('#ro_ok');
+    await page.waitForSelector('#cb .badge:has-text("Parcial")');
+    assert.strictEqual(prodSrv('TAZ').Stock, stock0 + 4);
+    await page.click('#cb button:has-text("Recibir")');
+    assert.strictEqual(await page.inputValue('[data-rc="TAZ"]'), '2', 'ofrece el saldo pendiente');
     await page.click('#ro_ok');
     await page.waitForSelector('#cb .badge:has-text("Recibida")');
-    await page.click('[data-tab="hist"]');
+    assert.strictEqual(prodSrv('TAZ').Stock, stock0 + 6);
+    await page.click('#main [data-tab="hist"]');
     await page.waitForSelector('#cl td:has-text("C-000001")');
-    await shot('04-compras');
+    await shot('05-compras');
   });
 
-  await step('inventario: todas las pestañas cargan', async () => {
+  await step('inventario: todas las pestañas cargan y el stock se refresca solo', async () => {
+    const antes = prodSrv('CIN').Stock;
+    A('ajustar', { codigo: 'CIN', tipo: 'Ajuste', cantidad: 7 });
     await nav('Inventario');
-    for (const [k, label] of [['stock', 'Stock'], ['repo', 'Reposición'], ['frec', 'Entradas y salidas'], ['mov', 'Movimientos'], ['aj', 'Ajustes y mermas'], ['conteo', 'Conteo físico'], ['transf', 'Transformar']]) {
-      await page.click(`[data-tab="${k}"]`);
-      await page.waitForFunction(() => !document.querySelector('#ib .muted:only-child') || true);
+    await page.waitForSelector('#sl tr:has-text("Cinta")');
+    assert.ok((await page.textContent('#sl tr:has-text("Cinta")')).includes(String(antes + 7).replace('.', ',')), 'muestra el stock que cambió otra persona');
+    for (const k of ['stock', 'repo', 'frec', 'mov', 'aj', 'conteo', 'transf', 'audit']) {
+      await page.click(`#main [data-tab="${k}"]`);
       await page.waitForTimeout(150);
       await noError();
-      if (k === 'stock') await shot('05-stock');
     }
+    await page.click('#main [data-tab="stock"]');
+    await shot('06-stock');
   });
 
   await step('inventario: merma, conteo físico y transformación', async () => {
-    await page.click('[data-tab="aj"]');
+    await page.click('#main [data-tab="aj"]');
     await page.fill('#a_p', 'CIN — Cinta'); await page.selectOption('#a_t', 'Merma'); await page.fill('#a_c', '5'); await page.fill('#a_m', 'humedad');
     await page.click('#a_ok');
     await page.waitForSelector('#al td:has-text("Merma")');
-    await page.click('[data-tab="conteo"]');
+    assert.ok((await page.textContent('#al tr:has-text("Merma")')).includes('María'), 'el ajuste lleva el operador');
+    await page.click('#main [data-tab="conteo"]');
     await page.fill('[data-cc="CIN"]', '60');
     await page.click('#c_ok');
     await page.waitForSelector('#toast:has-text("1 productos ajustados")');
-    ctx.api(ctx.login('1234').token, 'guardar', { tabla: 'Productos', data: { Codigo: 'KIT', Nombre: 'Kit regalo', Categoria: 'Regalos', Precio: 15000 } });
+    A('guardar', { tabla: 'Productos', data: { Codigo: 'KIT', Nombre: 'Kit regalo', Categoria: 'Regalos', Precio: 15000 } });
     await page.evaluate(() => load());
-    await page.click('nav a:has-text("Inventario")'); await page.click('[data-tab="transf"]');
+    await nav('Inventario'); await page.click('#main [data-tab="transf"]');
     await page.fill('#t_fin', 'KIT — Kit regalo'); await page.dispatchEvent('#t_fin', 'change');
     await page.fill('[data-ic="0"]', 'CAJ — Caja regalo'); await page.dispatchEvent('[data-ic="0"]', 'change');
     await page.click('#t_add');
@@ -183,20 +285,38 @@ const STUB = `
     await page.fill('#t_cant', '3');
     await page.click('#t_go');
     await page.waitForSelector('#toast:has-text("Transformación lista")');
-    const prods = ctx.api(ctx.login('1234').token, 'bootstrap', {}).data.productos;
-    assert.strictEqual(prods.find(p => p.Codigo === 'KIT').Stock, 3);
-    assert.strictEqual(prods.find(p => p.Codigo === 'CIN').Stock, 59);
+    assert.strictEqual(prodSrv('KIT').Stock, 3);
+    assert.strictEqual(prodSrv('CIN').Stock, 59);
   });
 
-  await step('reposición: alertas y órdenes sugeridas', async () => {
-    ctx.api(ctx.login('1234').token, 'guardar', { tabla: 'Productos', data: { Codigo: 'CAJ', ProveedorID: 'PRV-0001' } });
-    ctx.api(ctx.login('1234').token, 'ajustar', { codigo: 'CAJ', tipo: 'Conteo', cantidad: 1 });
+  await step('auditoría: detecta una edición manual de la hoja y la corrige', async () => {
+    inCtx("(function(){ resetRun(); var r = readAll('Productos').find(function(p){return p.Codigo==='CIN';}); sheet('Productos').getRange(r._row, 12).setValue(999); resetRun(); })()");
+    await nav('Inventario'); await page.click('#main [data-tab="audit"]');
+    await page.click('#au_go');
+    await page.waitForSelector('#au tr:has-text("Cinta")');
+    assert.match(await page.textContent('#au tr:has-text("Cinta")'), /999/);
+    await shot('07-auditoria');
+    await page.click('#au_fix');
+    await page.waitForSelector('#toast:has-text("Stock corregido en 1")');
+    await page.click('#au_go');
+    await page.waitForSelector('#au:has-text("Todo coincide")');
+    assert.strictEqual(prodSrv('CIN').Stock, 59);
+  });
+
+  await step('reposición: no duplica lo que ya está pedido', async () => {
+    A('guardar', { tabla: 'Productos', data: { Codigo: 'CAJ', ProveedorID: 'PRV-0001' } });
+    A('ajustar', { codigo: 'CAJ', tipo: 'Conteo', cantidad: 1 });
     await page.evaluate(() => load());
-    await page.click('nav a:has-text("Inventario")'); await page.click('[data-tab="repo"]');
+    await nav('Inventario'); await page.click('#main [data-tab="repo"]');
     await page.waitForSelector('#ib td:has-text("Caja regalo")');
-    await shot('06-reposicion');
+    assert.ok(await page.isChecked('[data-rc="CAJ"]'));
+    await shot('08-reposicion');
     await page.click('#r_go');
     await page.waitForSelector('#toast:has-text("Órdenes creadas")');
+    await nav('Inventario'); await page.click('#main [data-tab="repo"]');
+    await page.waitForSelector('#ib td:has-text("Caja regalo")');
+    assert.strictEqual(await page.isChecked('[data-rc="CAJ"]'), false, 'ya está pedido: no se sugiere de nuevo');
+    assert.ok((await page.textContent('#ib tr:has-text("Caja regalo")')).match(/\d/), 'muestra lo que viene en camino');
   });
 
   await step('promociones, listas y precio especial', async () => {
@@ -210,14 +330,29 @@ const STUB = `
     await page.selectOption('#f_Lista', 'Mayorista'); await page.fill('#f_Codigo', 'TAZ — Taza de cerámica'); await page.fill('#f_Precio', '17000');
     await page.click('#gsave');
     await page.waitForSelector('td:has-text("17.000")');
-    await shot('07-promos');
-    ctx.api(ctx.login('1234').token, 'ajustar', { codigo: 'CAJ', tipo: 'Conteo', cantidad: 10 });
+    await shot('09-promos');
+    A('ajustar', { codigo: 'CAJ', tipo: 'Conteo', cantidad: 10 });
     await page.evaluate(() => { resetSale(); return load(); });
-    await nav('Vender');
-    await page.fill('#q', 'CAJ'); await page.press('#q', 'Enter');
+    await ventas('nueva');
+    await scan('CAJ');
     await page.fill('[data-f="cant"][data-i="0"]', '4');
     assert.match(await page.textContent('#pn_0'), /2x1 en cajas: -10\.000/);
     assert.match(await page.textContent('#tots'), /10\.000/);
+    await page.click('#clear');
+  });
+
+  await step('precios en bloque con vista previa y bitácora', async () => {
+    await nav('Productos');
+    await page.click('#p_prc');
+    await page.selectOption('#f_categoria', 'Regalos');
+    await page.fill('#f_porcentaje', '10');
+    await page.dispatchEvent('#f_porcentaje', 'input');
+    await page.waitForSelector('#prv:has-text("productos cambian")');
+    await page.click('#gsave');
+    await page.waitForSelector('#toast:has-text("Precios actualizados")');
+    assert.strictEqual(prodSrv('CAJ').Precio, 5500);
+    assert.strictEqual(prodSrv('TAZ').Precio, 22000, 'otra categoría no cambia');
+    assert.ok(data('exportar', { tabla: 'CambiosPrecio' }).rows.some(f => String(f[6]).startsWith('Ajuste masivo')));
   });
 
   await step('clientes y proveedores: alta', async () => {
@@ -240,19 +375,38 @@ const STUB = `
     await page.waitForSelector('#printArea .lbl', { state: 'attached' });
     assert.strictEqual(await page.locator('#printArea .lbl').count(), 2);
     assert.ok((await page.locator('#printArea .lbl svg rect').count()) > 40, 'el código de barras debe dibujar barras');
-    await shot('08-etiquetas-area');
   });
 
-  await step('panel, reportes, datos y configuración', async () => {
-    await nav('Panel'); await page.waitForSelector('.kpi'); await noError(); await shot('09-panel');
-    await nav('Reportes'); await page.waitForSelector('#rp .kpi'); await noError(); await shot('10-reportes');
+  await step('panel, reportes, datos', async () => {
+    await nav('Panel'); await page.waitForSelector('.kpi'); await noError(); await shot('10-panel');
+    await page.click('button:has-text("Nueva venta")');
+    await page.waitForSelector('#q');
+    await nav('Reportes'); await page.waitForSelector('#rp .kpi'); await noError(); await shot('11-reportes');
     assert.match(await page.textContent('#rp'), /Por producto/);
     await nav('Datos y respaldo'); await page.waitForSelector('[data-ex]'); await noError();
-    await nav('Configuración'); await page.waitForSelector('#cf'); await noError();
+  });
+
+  await step('configuración: operadores, papel de 58 mm y cambio de código', async () => {
+    await nav('Configuración'); await page.waitForSelector('#cf');
+    await noError();
+    await page.fill('#f_Operadores', 'María, Pedro');
+    await page.selectOption('#f_AnchoTicket', '58');
+    await page.click('#cf button.pri');
+    await page.waitForSelector('#toast:has-text("Configuración guardada")');
+    await page.click('nav a:has-text("Cambiar operador")');
+    await page.click('[data-op="Pedro"]');
+    await page.waitForSelector('nav .op:has-text("Pedro")');
+    await ventas('nueva');
+    await scan('CIN'); await page.click('#cobrar');
+    await page.waitForSelector('#modal.on .tk.tk58');
+    assert.match(await page.textContent('#modal .tk'), /Atendió: Pedro/);
+    await page.click('#modal button:has-text("Cerrar")');
+    await nav('Configuración');
     await page.fill('#cc_a', '1234'); await page.fill('#cc_n', 'bazar99'); await page.fill('#cc_r', 'bazar99');
     await page.click('#cc button.pri');
     await page.waitForSelector('#toast:has-text("Código actualizado")');
-    assert.ok(ctx.login('bazar99').ok);
+    CODE = 'bazar99';
+    assert.ok(ctx.login(CODE).ok);
   });
 
   await step('importar CSV de productos', async () => {
@@ -262,10 +416,8 @@ const STUB = `
     await page.waitForFunction(() => /2 filas listas/.test(document.querySelector('#i_msg').textContent));
     await page.click('#i_go');
     await page.waitForSelector('#i_msg:has-text("Creados: 1")');
-    const tk = ctx.login('bazar99').token;
-    const prods = ctx.api(tk, 'bootstrap', {}).data.productos;
-    assert.strictEqual(prods.find(p => p.Codigo === 'VEL01').Costo, 3000);
-    assert.strictEqual(prods.find(p => p.Codigo === 'TAZ').Precio, 25000);
+    assert.strictEqual(prodSrv('VEL01').Costo, 3000);
+    assert.strictEqual(prodSrv('TAZ').Precio, 25000);
   });
 
   await step('sesión vencida vuelve al login', async () => {
@@ -275,7 +427,7 @@ const STUB = `
     assert.match(await page.textContent('#loginErr'), /venció/);
   });
 
-  assert.deepStrictEqual(errors, [], 'errores en consola:\n' + errors.join('\n'));
+  assert.strictEqual(errors.length, 0, 'errores en consola:\n' + errors.join('\n'));
   await browser.close();
   console.log(process.exitCode ? '\nCon fallos' : '\nInterfaz OK');
 })().catch(e => { console.error(e); process.exit(1); });

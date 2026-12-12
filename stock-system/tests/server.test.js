@@ -171,8 +171,13 @@ test('órdenes de compra: crear, recibir y no recibir dos veces', () => {
   const antes = prod('TAZ').Stock;
   ok('recibirOrden', { id: o.orden.ID, factura: 'F-9', items: [{ codigo: 'TAZ', cant: 8, costo: 10000 }] });
   assert.strictEqual(prod('TAZ').Stock, antes + 8);
-  assert.strictEqual(ok('detalle', { tipo: 'orden', id: o.orden.ID }).orden.Estado, 'Recibida');
+  assert.strictEqual(ok('detalle', { tipo: 'orden', id: o.orden.ID }).orden.Estado, 'Parcial', 'llegó 8 de 10');
+  assert.strictEqual(ok('alertas').length >= 0, true);
+  const resto = ok('recibirOrden', { id: o.orden.ID, factura: 'F-10' });
+  assert.strictEqual(resto.estado, 'Recibida');
+  assert.strictEqual(prod('TAZ').Stock, antes + 10, 'el saldo pendiente (2) se recibe con una segunda entrega');
   fail('recibirOrden', { id: o.orden.ID }, /pendientes/);
+  fail('recibirOrden', { id: 'OC-99999' }, /no encontrada/);
   const o2 = ok('crearOrden', { proveedorId: prov, items: [{ codigo: 'TAZ', cant: 1 }] });
   ok('estadoOrden', { id: o2.orden.ID, estado: 'Cancelada' });
   fail('recibirOrden', { id: o2.orden.ID }, /pendientes/);
@@ -280,6 +285,152 @@ test('listar por rango de fechas', () => {
   assert.ok(ok('listar', { tabla: 'Ventas', desde: hoy, hasta: hoy }).length >= 6);
   assert.strictEqual(ok('listar', { tabla: 'Ventas', desde: '2000-01-01', hasta: '2000-01-02' }).length, 0);
   fail('listar', { tabla: 'Config' }, /no permitida/);
+});
+
+
+/* ===================== mejoras ===================== */
+const raw = (action, p) => call(action, p);
+const sheetRow = code => run(`(function(){ resetRun(); return readAll('Productos').find(function(p){return p.Codigo==='${code}';})._row; })()`);
+
+test('hoja de 1000 filas: el historial sigue creciendo sin errores', () => {
+  ok('guardarConfig', { valores: { StockNegativo: 'NO' } });
+  const antes = ok('listar', { tabla: 'Movimientos', limit: 5000 }).length;
+  for (let i = 0; i < 1010; i++) ok('ajustar', { codigo: 'CIN', tipo: 'Ajuste', cantidad: i % 2 ? -1 : 1 });
+  const movs = ok('listar', { tabla: 'Movimientos', limit: 5000 }).length;
+  assert.strictEqual(movs, antes + 1010);
+  assert.ok(run("sheet('Movimientos').getMaxRows()") > 1000, 'la hoja se amplió');
+  const v = ok('venta', { items: [{ codigo: 'CIN', cant: 1, precio: 1000 }], pagos: [{ metodo: 'Efectivo', monto: 1000 }] });
+  assert.ok(v.venta.ID);
+});
+
+test('números correlativos: una operación fallida no consume número', () => {
+  const t1 = ok('venta', { items: [{ codigo: 'CIN', cant: 1, precio: 1000 }], pagos: [{ metodo: 'Efectivo', monto: 1000 }] }).venta.ID;
+  fail('venta', { items: [{ codigo: 'CIN', cant: 1, precio: 1000 }], pagos: [{ metodo: 'Efectivo', monto: 5 }] }, /no cubre/);
+  fail('venta', { items: [{ codigo: 'CIN', cant: 99999, precio: 1000 }], pagos: [{ metodo: 'Efectivo', monto: 5 }] }, /Stock insuficiente/);
+  const t2 = ok('venta', { items: [{ codigo: 'CIN', cant: 1, precio: 1000 }], pagos: [{ metodo: 'Efectivo', monto: 1000 }] }).venta.ID;
+  assert.strictEqual(Number(t2.slice(-7)), Number(t1.slice(-7)) + 1);
+  const prov = ok('bootstrap').proveedores[0].ID;
+  const c1 = ok('compra', { proveedorId: prov, items: [{ codigo: 'CIN', cant: 1, costo: 500 }] }).compra.ID;
+  fail('compra', { proveedorId: prov, items: [{ codigo: 'CIN', cant: 1, costo: 500 }, { codigo: 'NOEXISTE', cant: 1, costo: 1 }] }, /inexistente/);
+  const c2 = ok('compra', { proveedorId: prov, items: [{ codigo: 'CIN', cant: 1, costo: 500 }] }).compra.ID;
+  assert.strictEqual(Number(c2.slice(2)), Number(c1.slice(2)) + 1);
+  const movs = ok('listar', { tabla: 'Movimientos', limit: 50 });
+  assert.ok(movs.filter(m => m.Tipo === 'Venta').every(m => /^001-001-\d{7}$/.test(m.Referencia)), 'las referencias de stock llevan el número final');
+});
+
+test('operador: queda registrado en ventas, movimientos y ajustes', () => {
+  assert.strictEqual(ok('operador', { nombre: 'María' }).operador, 'María');
+  const v = ok('venta', { items: [{ codigo: 'CIN', cant: 1, precio: 1000 }], pagos: [{ metodo: 'Efectivo', monto: 1000 }] });
+  assert.strictEqual(v.venta.Operador, 'María');
+  ok('ajustar', { codigo: 'CIN', tipo: 'Merma', cantidad: 1 });
+  assert.strictEqual(ok('listar', { tabla: 'Ajustes', limit: 1 })[0].Operador, 'María');
+  assert.strictEqual(ok('listar', { tabla: 'Movimientos', limit: 1 })[0].Operador, 'María');
+  ok('anularVenta', { id: v.venta.ID, motivo: 'prueba' });
+  assert.match(ok('detalle', { tipo: 'venta', id: v.venta.ID }).venta.Obs, /Anulada por María/);
+  ok('operador', { nombre: '' });
+  assert.strictEqual(ok('venta', { items: [{ codigo: 'CIN', cant: 1, precio: 1000 }], pagos: [{ metodo: 'Efectivo', monto: 1000 }] }).venta.Operador, '');
+});
+
+test('validaciones de venta: cliente de baja y precio editado', () => {
+  ok('guardar', { tabla: 'Clientes', data: { Nombre: 'Moroso SA' } });
+  const cli = ok('bootstrap').clientes.find(c => c.Nombre === 'Moroso SA');
+  ok('eliminar', { tabla: 'Clientes', key: { ID: cli.ID } });
+  fail('venta', { clienteId: cli.ID, items: [{ codigo: 'CIN', cant: 1, precio: 1000 }], pagos: [{ metodo: 'Efectivo', monto: 1000 }] }, /dado de baja/);
+  fail('venta', { items: [{ codigo: 'CIN', cant: 1, precio: -5 }], pagos: [] }, /Precio inválido/);
+  const r = ok('venta', { items: [{ codigo: 'TAZ', cant: 1, precio: 20000 }], pagos: [{ metodo: 'Efectivo', monto: 20000 }] });
+  assert.strictEqual(r.items[0].Precio, 20000);
+  assert.strictEqual(r.items[0].PrecioLista, prod('TAZ').Precio, 'se guarda el precio de lista para detectar precios modificados');
+});
+
+test('reposición descuenta lo ya pedido', () => {
+  ok('ajustar', { codigo: 'TAZ', tipo: 'Conteo', cantidad: 2 });
+  const prov = ok('bootstrap').proveedores[0].ID;
+  const antes = ok('alertas').find(x => x.codigo === 'TAZ');
+  const o = ok('crearOrden', { proveedorId: prov, items: [{ codigo: 'TAZ', cant: 4 }] });
+  const desp = ok('alertas').find(x => x.codigo === 'TAZ');
+  assert.strictEqual(desp.pedido, antes.pedido + 4);
+  assert.strictEqual(desp.sugerida, Math.max(0, antes.sugerida - 4));
+  ok('estadoOrden', { id: o.orden.ID, estado: 'Cancelada' });
+  assert.strictEqual(ok('alertas').find(x => x.codigo === 'TAZ').pedido, antes.pedido, 'una orden cancelada ya no cuenta');
+  const o2 = ok('crearOrden', { proveedorId: prov, items: [{ codigo: 'TAZ', cant: 10 }] });
+  ok('recibirOrden', { id: o2.orden.ID, items: [{ codigo: 'TAZ', cant: 3 }] });
+  assert.strictEqual(ok('detalle', { tipo: 'orden', id: o2.orden.ID }).items[0].Recibido, 3);
+  ok('estadoOrden', { id: o2.orden.ID, estado: 'Cancelada' });
+  assert.strictEqual(ok('detalle', { tipo: 'orden', id: o2.orden.ID }).orden.Estado, 'Cancelada');
+  ok('estadoOrden', { id: o2.orden.ID, estado: 'Pendiente' });
+  assert.strictEqual(ok('detalle', { tipo: 'orden', id: o2.orden.ID }).orden.Estado, 'Parcial');
+});
+
+test('auditoría de stock detecta y corrige ediciones manuales', () => {
+  assert.strictEqual(ok('auditoriaStock').diferencias.length, 0, 'sin tocar la hoja, todo coincide');
+  const row = sheetRow('CAJ');
+  run(`sheet('Productos').getRange(${row}, 12).setValue(999); resetRun();`);
+  const a = ok('auditoriaStock');
+  assert.strictEqual(a.diferencias.length, 1);
+  assert.strictEqual(a.diferencias[0].codigo, 'CAJ');
+  assert.strictEqual(a.diferencias[0].stock, 999);
+  fail('corregirStock', { codigos: ['TAZ'] }, /No hay diferencias/);
+  const r = ok('corregirStock', { codigos: ['CAJ'] });
+  assert.strictEqual(r.corregidos, 1);
+  assert.strictEqual(prod('CAJ').Stock, a.diferencias[0].calculado);
+  assert.strictEqual(ok('auditoriaStock').diferencias.length, 0);
+  assert.strictEqual(ok('listar', { tabla: 'Ajustes', limit: 1 })[0].Tipo, 'Auditoría');
+});
+
+test('precios: ajuste masivo con redondeo y bitácora de cambios', () => {
+  const antes = { CAJ: prod('CAJ').Precio, CIN: prod('CIN').Precio, TAZ: prod('TAZ').Precio };
+  fail('ajustarPrecios', { porcentaje: 0 }, /porcentaje/);
+  fail('ajustarPrecios', { porcentaje: 1000 }, /porcentaje/);
+  fail('ajustarPrecios', { porcentaje: 10, categoria: 'Inexistente' }, /Ningún producto/);
+  const r = ok('ajustarPrecios', { porcentaje: 10, categoria: 'regalos', redondeo: 500 });
+  assert.ok(r.cambiados >= 1);
+  assert.strictEqual(prod('TAZ').Precio, antes.TAZ, 'otra categoría no cambia');
+  assert.strictEqual(prod('CAJ').Precio % 500, 0);
+  assert.ok(prod('CAJ').Precio > antes.CAJ);
+  ok('guardar', { tabla: 'Productos', data: { Codigo: 'TAZ', Precio: antes.TAZ + 1000 } });
+  ok('guardar', { tabla: 'Productos', data: { Codigo: 'TAZ', Precio: antes.TAZ } });
+  const log = ok('exportar', { tabla: 'CambiosPrecio' });
+  assert.ok(log.rows.length >= r.cambiados + 2);
+  assert.ok(log.rows.some(f => f[2] === 'TAZ' && f[6] === 'Edición'));
+  assert.ok(log.rows.some(f => String(f[6]).startsWith('Ajuste masivo')));
+});
+
+test('buscar ventas por producto, cliente y ticket', () => {
+  const hoy = run('shiftDate(0)');
+  const todas = ok('buscarVentas', { desde: hoy, hasta: hoy });
+  assert.ok(todas.total > 10);
+  const porProd = ok('buscarVentas', { desde: hoy, hasta: hoy, q: 'taza' });
+  assert.ok(porProd.total >= 1 && porProd.total < todas.total);
+  const id = porProd.ventas[0].ID;
+  assert.strictEqual(ok('buscarVentas', { desde: hoy, hasta: hoy, q: id.slice(-7) }).ventas[0].ID, id);
+  assert.ok(ok('buscarVentas', { desde: hoy, hasta: hoy, q: 'regalería luz' }).total >= 1);
+  assert.strictEqual(ok('buscarVentas', { desde: hoy, hasta: hoy, q: 'zzzz-nada' }).total, 0);
+});
+
+test('sincronización: las operaciones devuelven los productos que tocaron', () => {
+  ok('ajustar', { codigo: 'KIT', tipo: 'Conteo', cantidad: 10 });
+  const r = raw('venta', { items: [{ codigo: 'CIN', cant: 2, precio: 1000 }, { codigo: 'KIT', cant: 1, precio: 15000 }], pagos: [{ metodo: 'Efectivo', monto: 17000 }] });
+  assert.ok(r.ok);
+  assert.strictEqual(JSON.stringify(r.sync.productos.map(p => p.Codigo).sort()), '["CIN","KIT"]');
+  assert.strictEqual(r.sync.productos.find(p => p.Codigo === 'CIN').Stock, prod('CIN').Stock);
+  assert.strictEqual(raw('bootstrap', {}).sync, undefined);
+  const p = ok('productos');
+  assert.ok(Array.isArray(p.productos) && /^\d{4}-\d{2}-\d{2} /.test(p.ahora));
+  assert.match(ok('bootstrap').ahora, /^\d{4}-\d{2}-\d{2} /);
+});
+
+test('conteo masivo y ventas grandes escriben en lote', () => {
+  const items = [];
+  for (let i = 0; i < 9; i++) {
+    ok('guardar', { tabla: 'Productos', data: { Codigo: 'LOT' + i, Nombre: 'Lote ' + i, Precio: 1000, StockInicial: 5 } });
+    items.push({ codigo: 'LOT' + i, cant: 1, precio: 1000 });
+  }
+  const r = raw('venta', { items, pagos: [{ metodo: 'Efectivo', monto: 9000 }] });
+  assert.ok(r.ok, r.error);
+  assert.strictEqual(r.sync.productos.length, 9);
+  assert.strictEqual(prod('LOT3').Stock, 4);
+  assert.strictEqual(prod('LOT8').Stock, 4);
+  assert.strictEqual(prod('CIN').Nombre, 'Cinta', 'el resto de la tabla quedó intacto');
 });
 
 console.log(`\n${passed} pruebas OK` + (process.exitCode ? ' (con fallos)' : ''));

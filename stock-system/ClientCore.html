@@ -10,15 +10,23 @@ const gs = n => (N(n) < 0 ? '-' : '') + Math.abs(Math.round(N(n))).toString().re
 const money = n => gs(n) + ' ' + (S.cfg.Moneda || 'Gs.');
 const qty = n => String(Math.round(N(n) * 1000) / 1000).replace('.', ',');
 const pad2 = n => String(n).padStart(2, '0');
-const isoDate = d => d.getFullYear() + '-' + pad2(d.getMonth() + 1) + '-' + pad2(d.getDate());
-const today = () => isoDate(new Date());
-const daysAgo = n => isoDate(new Date(Date.now() - n * 86400000));
+/* Todas las fechas salen del reloj del servidor (hora de Asunción), no del dispositivo. */
+const srvDate = back => {
+  const d = new Date(Date.now() + S.skew - back * 86400000);
+  return d.getUTCFullYear() + '-' + pad2(d.getUTCMonth() + 1) + '-' + pad2(d.getUTCDate());
+};
+const today = () => srvDate(0);
+const daysAgo = n => srvDate(n);
+const store = {
+  get(k) { try { return localStorage.getItem('cs_' + k); } catch (e) { return null; } },
+  set(k, v) { try { localStorage.setItem('cs_' + k, v); } catch (e) { /* sin almacenamiento */ } }
+};
 const short = f => String(f || '').slice(0, 16).replace('T', ' ');
 const parseJSON = (s, d) => { try { return JSON.parse(s); } catch (e) { return d; } };
 
 /* ===== Estado ===== */
 const S = {
-  token: null, view: 'panel', tab: {}, cfg: {}, prods: [], clientes: [], provs: [], listas: [], preciosLista: [], promos: [], recetas: [],
+  token: null, view: 'panel', tab: {}, skew: 0, loadedAt: 0, operador: '', scanSel: null, held: [], cfg: {}, prods: [], clientes: [], provs: [], listas: [], preciosLista: [], promos: [], recetas: [],
   cart: [], venta: { clienteId: 'CLI-0000', lista: 'Minorista', descG: 0, pagos: [{ metodo: 'Efectivo', monto: 0, auto: true }], obs: '' },
   doc: { compra: { proveedorId: '', factura: '', obs: '', items: [] }, orden: { proveedorId: '', obs: '', items: [] } }
 };
@@ -34,7 +42,7 @@ function call(action, payload) {
     google.script.run
       .withSuccessHandler(r => {
         bar(false);
-        if (r && r.ok) return resolve(r.data);
+        if (r && r.ok) { if (r.sync && r.sync.productos) mergeProds(r.sync.productos); return resolve(r.data); }
         if (r && r.error === 'SESION') { showLogin('La sesión venció. Ingresá de nuevo.'); return reject(new Error('Sesión vencida')); }
         reject(new Error(r ? r.error : 'Sin respuesta'));
       })
@@ -42,11 +50,36 @@ function call(action, payload) {
       .api(S.token, action, payload || {});
   });
 }
+function setSkew(ahora) {
+  const m = /^(\d{4})-(\d{2})-(\d{2}) (\d{2}):(\d{2}):(\d{2})/.exec(ahora || '');
+  if (m) S.skew = Date.UTC(+m[1], +m[2] - 1, +m[3], +m[4], +m[5], +m[6]) - Date.now();
+}
+function drawDatalist() {
+  $('#dl-prods').innerHTML = S.prods.filter(p => p.Activo !== 'NO').map(p => `<option value="${esc(p.Codigo)} — ${esc(p.Nombre)}"></option>`).join('');
+}
+/* Integra productos devueltos por el servidor (los que acaba de tocar una operación) sin recargar todo. */
+function mergeProds(list) {
+  let nuevo = false;
+  list.forEach(p => {
+    const i = S.prods.findIndex(x => x.Codigo === p.Codigo);
+    if (i >= 0) S.prods[i] = p; else { S.prods.push(p); nuevo = true; }
+  });
+  if (nuevo) drawDatalist();
+}
+/* Trae solo el stock y los precios actuales (una sola lectura en el servidor). */
+async function syncProds() {
+  const r = await call('productos');
+  S.prods = r.productos;
+  setSkew(r.ahora);
+  drawDatalist();
+}
 async function load() {
   const b = await call('bootstrap');
+  setSkew(b.ahora);
+  S.loadedAt = Date.now();
   S.cfg = b.cfg; S.prods = b.productos; S.clientes = b.clientes; S.provs = b.proveedores;
   S.listas = b.listas; S.preciosLista = b.preciosLista; S.promos = b.promos; S.recetas = b.recetas;
-  $('#dl-prods').innerHTML = S.prods.filter(p => p.Activo !== 'NO').map(p => `<option value="${esc(p.Codigo)} — ${esc(p.Nombre)}"></option>`).join('');
+  drawDatalist();
 }
 /* Ejecuta una acción mostrando errores como aviso. Devuelve undefined si falló. */
 async function act(fn) {
@@ -197,32 +230,28 @@ function ean13() {
   return d + ((10 - sum % 10) % 10);
 }
 
-/* ===== Escáner con cámara (si el navegador lo permite) ===== */
-let scanStream = null;
-function stopScan() { if (scanStream) { scanStream.getTracks().forEach(t => t.stop()); scanStream = null; } }
-async function scanCamera(onCode) {
-  if (!('BarcodeDetector' in window) || !navigator.mediaDevices) {
-    return toast('Este navegador no permite escanear con la cámara. Usá un lector USB/Bluetooth (funciona como teclado) o escribí el código.', true);
-  }
+/* ===== Lector de códigos de barras (USB / Bluetooth) =====
+   El lector funciona como un teclado: escribe el código y presiona Enter. */
+let audioCtx = null;
+function beep(ok) {
   try {
-    scanStream = await navigator.mediaDevices.getUserMedia({ video: { facingMode: 'environment' } });
-  } catch (e) {
-    return toast('No se pudo abrir la cámara (permiso denegado o bloqueada por el navegador). Usá un lector o escribí el código.', true);
-  }
-  openModal('<h2>Escanear código</h2><video id="scanv" autoplay playsinline muted></video><div class="foot"><button onclick="closeModal()">Cerrar</button></div>', false, stopScan);
-  const v = $('#scanv');
-  v.srcObject = scanStream;
-  const det = new BarcodeDetector({ formats: ['code_128', 'ean_13', 'ean_8', 'upc_a', 'upc_e', 'code_39'] });
-  const tick = async () => {
-    if (!scanStream) return;
-    try {
-      const r = await det.detect(v);
-      if (r.length) { const code = r[0].rawValue; closeModal(); onCode(code); return; }
-    } catch (e) { /* fotograma no listo */ }
-    setTimeout(tick, 250);
-  };
-  tick();
+    audioCtx = audioCtx || new (window.AudioContext || window.webkitAudioContext)();
+    const o = audioCtx.createOscillator(), g = audioCtx.createGain();
+    o.connect(g); g.connect(audioCtx.destination);
+    o.frequency.value = ok ? 1300 : 220; g.gain.value = 0.07;
+    o.start(); o.stop(audioCtx.currentTime + (ok ? 0.07 : 0.3));
+  } catch (e) { /* sin audio */ }
 }
+/* Si el foco se pierde, lo que escriba el lector vuelve al campo de búsqueda. F2 enfoca, F4 pone en espera, F9 cobra. */
+document.addEventListener('keydown', e => {
+  if (!S.token || e.ctrlKey || e.metaKey || e.altKey || $('#modal').classList.contains('on')) return;
+  const field = S.scanSel ? $(S.scanSel) : null;
+  if (e.key === 'F2' && field) { e.preventDefault(); field.focus(); field.select(); return; }
+  if (e.key === 'F4' && S.view === 'ventas' && $('#hold')) { e.preventDefault(); $('#hold').click(); return; }
+  if (e.key === 'F9' && S.view === 'ventas' && $('#cobrar')) { e.preventDefault(); $('#cobrar').click(); return; }
+  const t = document.activeElement;
+  if (field && e.key.length === 1 && !(t && /^(INPUT|SELECT|TEXTAREA)$/.test(t.tagName))) field.focus();
+});
 
 /* ===== Impresión ===== */
 function printHTML(html, cls) {
@@ -242,6 +271,11 @@ function resolveProd(val) {
     S.prods.find(p => p.Codigo.toLowerCase() === low || String(p.CodigoBarras).toLowerCase() === low) ||
     S.prods.find(p => p.Nombre.toLowerCase() === val.toLowerCase()) || null;
 }
+/* "3*7890123" agrega 3 unidades de ese código. */
+function parseQty(text) {
+  const m = /^\s*(\d+(?:[.,]\d+)?)\s*\*\s*(.+)$/.exec(String(text || ''));
+  return m ? { q: Number(m[1].replace(',', '.')) || 1, text: m[2].trim() } : { q: 1, text: String(text || '').trim() };
+}
 function searchProds(text, max) {
   const t = String(text || '').toLowerCase().trim();
   if (!t) return [];
@@ -255,23 +289,23 @@ function attachSearch(input, sug, onPick, onMiss) {
     sug.innerHTML = items.map((p, i) => `<div data-i="${i}" class="${i === sel ? 'sel' : ''}"><span>${esc(p.Nombre)} <span class="muted">${esc(p.Codigo)}</span></span><span class="nowrap">${gs(p.Precio)} · stock ${qty(p.Stock)}</span></div>`).join('');
     sug.hidden = !items.length;
   };
-  input.addEventListener('input', () => { items = searchProds(input.value); sel = items.length ? 0 : -1; paint(); });
+  input.addEventListener('input', () => { items = searchProds(parseQty(input.value).text); sel = items.length ? 0 : -1; paint(); });
   input.addEventListener('keydown', e => {
     if (e.key === 'ArrowDown' && items.length) { sel = (sel + 1) % items.length; paint(); e.preventDefault(); }
     else if (e.key === 'ArrowUp' && items.length) { sel = (sel - 1 + items.length) % items.length; paint(); e.preventDefault(); }
     else if (e.key === 'Escape') hide();
     else if (e.key === 'Enter') {
       e.preventDefault();
-      const exact = resolveProd(input.value);
-      const val = input.value;
-      const p = exact && (exact.Codigo === val.trim() || exact.CodigoBarras === val.trim()) ? exact : (items[sel] || exact);
+      const pq = parseQty(input.value);
+      const exact = resolveProd(pq.text);
+      const p = exact && (exact.Codigo === pq.text || exact.CodigoBarras === pq.text) ? exact : (items[sel] || exact);
       input.value = ''; hide();
-      if (p) onPick(p); else if (val.trim() && onMiss) onMiss(val.trim());
+      if (p) onPick(p, pq.q); else if (pq.text && onMiss) onMiss(pq.text);
     }
   });
   sug.addEventListener('mousedown', e => {
     const d = e.target.closest('[data-i]');
-    if (d) { const p = items[+d.dataset.i]; input.value = ''; hide(); onPick(p); input.focus(); e.preventDefault(); }
+    if (d) { const p = items[+d.dataset.i]; const q = parseQty(input.value).q; input.value = ''; hide(); onPick(p, q); input.focus(); e.preventDefault(); }
   });
   input.addEventListener('blur', () => setTimeout(hide, 150));
 }
@@ -304,29 +338,36 @@ function promoFor(p, cant, precio) {
 
 /* ===== Navegación ===== */
 const NAV = [
-  ['panel', 'Panel'], ['vender', 'Vender'], ['ventas', 'Ventas'], ['compras', 'Compras'], ['inventario', 'Inventario'],
+  ['panel', 'Panel'], ['ventas', 'Ventas'], ['compras', 'Compras'], ['inventario', 'Inventario'],
   ['productos', 'Productos'], ['clientes', 'Clientes'], ['proveedores', 'Proveedores'], ['promos', 'Precios y promos'],
   ['reportes', 'Reportes'], ['datos', 'Datos y respaldo'], ['config', 'Configuración']
 ];
 const VIEWS = {};
 function drawNav() {
   $('#nav').innerHTML = `<div class="brand">${esc(S.cfg.Negocio || 'Control de Stock')}</div>` +
-    NAV.map(([k, l], i) => (i === 5 || i === 8 ? '<div class="sp"></div>' : '') + `<a data-v="${k}" class="${S.view === k ? 'on' : ''}">${l}</a>`).join('') +
-    '<div class="sp"></div><a data-v="_salir">Salir</a>';
+    NAV.map(([k, l], i) => (i === 4 || i === 7 ? '<div class="sp"></div>' : '') + `<a data-v="${k}" class="${S.view === k ? 'on' : ''}">${l}</a>`).join('') +
+    `<div class="sp"></div><div class="op">👤 ${S.operador ? esc(S.operador) : '<i>sin nombre</i>'}</div><a data-v="_op">Cambiar operador</a><a data-v="_salir">Salir</a>`;
 }
 $('#nav').addEventListener('click', e => {
   const a = e.target.closest('a');
   if (!a) return;
   if (a.dataset.v === '_salir') { S.token = null; showLogin(''); return; }
+  if (a.dataset.v === '_op') { askOperador(); return; }
   go(a.dataset.v);
 });
+const FRESH = ['ventas', 'compras', 'inventario', 'productos'];
 async function go(view) {
   S.view = view;
-  stopScan();
+  S.scanSel = null;
   drawNav();
   const main = $('#main');
   main.innerHTML = '<p class="muted">Cargando…</p>';
-  try { await VIEWS[view](main); } catch (e) { if (e.message !== 'Sesión vencida') main.innerHTML = `<div class="card bad">${esc(e.message)}</div>`; }
+  try {
+    // Con dos personas usando el sistema, el stock y los precios cambian solos: se refrescan al entrar.
+    if (Date.now() - S.loadedAt > 120000) await load();
+    else if (FRESH.indexOf(view) >= 0) await syncProds();
+    await VIEWS[view](main);
+  } catch (e) { if (e.message !== 'Sesión vencida') main.innerHTML = `<div class="card bad">${esc(e.message)}</div>`; }
 }
 function tabsHTML(key, items, cur) {
   return `<div class="tabs">${items.map(([k, l]) => `<button data-tab="${k}" class="${cur === k ? 'on' : ''}">${l}</button>`).join('')}</div>`;
@@ -336,6 +377,15 @@ function bindTabs(root, key, rerender) {
 }
 
 /* ===== Acceso ===== */
+let refreshTimer = null;
+/* Cada 90 s, en segundo plano: stock y precios al día (y todo el catálogo cada 5 minutos). */
+function startAutoRefresh() {
+  if (refreshTimer) return;
+  refreshTimer = setInterval(async () => {
+    if (!S.token || document.hidden || $('#modal').classList.contains('on')) return;
+    try { if (Date.now() - S.loadedAt > 300000) await load(); else await syncProds(); } catch (e) { /* se reintenta */ }
+  }, 90000);
+}
 function showLogin(msg) {
   $('#app').hidden = true;
   $('#login').hidden = false;
@@ -343,6 +393,22 @@ function showLogin(msg) {
   $('#code').value = '';
   closeModal();
   $('#code').focus();
+}
+function askOperador() {
+  const nombres = String(S.cfg.Operadores || '').split(',').map(s => s.trim()).filter(Boolean);
+  const ult = store.get('operador') || S.operador || '';
+  openModal(`<h2>¿Quién está operando?</h2><p class="muted">Tu nombre queda anotado en las ventas, ajustes y anulaciones que hagas.</p>
+    ${nombres.length ? `<div class="row" style="margin-bottom:.6rem">${nombres.map(n => `<button data-op="${esc(n)}" class="${n === ult ? 'pri' : ''}">${esc(n)}</button>`).join('')}</div>` : ''}
+    <form id="opForm"><div class="row"><input id="opName" class="grow" placeholder="Escribí tu nombre" maxlength="40" value="${esc(nombres.indexOf(ult) < 0 ? ult : '')}"><button class="pri">Continuar</button></div></form>`);
+  const set = async n => {
+    const r = await act(() => call('operador', { nombre: n }));
+    if (!r) return;
+    S.operador = r.operador; store.set('operador', r.operador);
+    closeModal(); drawNav();
+  };
+  $$('[data-op]').forEach(b => { b.onclick = () => set(b.dataset.op); });
+  $('#opForm').onsubmit = e => { e.preventDefault(); set($('#opName').value); };
+  $('#opName').focus();
 }
 $('#loginForm').addEventListener('submit', e => {
   e.preventDefault();
@@ -356,7 +422,10 @@ $('#loginForm').addEventListener('submit', e => {
       S.token = r.token;
       try { await load(); } catch (err) { $('#loginErr').textContent = err.message; return; }
       $('#login').hidden = true; $('#app').hidden = false;
+      try { S.held = JSON.parse(store.get('held') || '[]'); } catch (err) { S.held = []; }
       go(S.view || 'panel');
+      askOperador();
+      startAutoRefresh();
       if (r.codigoPorDefecto) toast('Estás usando el código inicial. Cambialo en Configuración.', true);
     })
     .withFailureHandler(err => { bar(false); btn.disabled = false; $('#loginErr').textContent = err.message; })

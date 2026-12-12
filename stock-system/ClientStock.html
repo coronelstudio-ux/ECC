@@ -14,16 +14,34 @@ function productFields(esNuevo) {
     { k: 'Tipo', label: 'Tipo', options: ['Reventa', 'Insumo', 'Terminado'], def: 'Reventa' },
     { k: 'ProveedorID', label: 'Proveedor habitual', options: [{ v: '', l: '— ninguno —' }].concat(S.provs.filter(p => p.Activo !== 'NO').map(p => ({ v: p.ID, l: p.Nombre }))) },
     { k: 'Costo', label: 'Costo (IVA incl.)', type: 'number', min: 0, def: 0 },
+    { k: 'Margen', label: 'Margen deseado %', type: 'number', min: 0, step: 'any', def: N(S.cfg.MargenSugerido) || 40,
+      extra: '<button type="button" class="sm" style="margin-top:.2rem" onclick="calcPrecio()">Calcular precio de venta</button>' },
     { k: 'Precio', label: 'Precio de venta (IVA incl.)', type: 'number', min: 0, def: 0 },
     { k: 'IVA', label: 'IVA %', options: [{ v: 10, l: '10 %' }, { v: 5, l: '5 %' }, { v: 0, l: 'Exento' }], def: 10 },
     { k: 'StockMin', label: 'Stock mínimo (alerta)', type: 'number', min: 0, step: 'any', def: 0 }
   ].concat(esNuevo ? [{ k: 'StockInicial', label: 'Stock inicial', type: 'number', min: 0, step: 'any', def: 0 }] : []);
+}
+/* Precio sugerido = costo / (1 − margen), redondeado a 500 Gs. */
+function calcPrecio() {
+  const costo = N($('#f_Costo').value), m = N($('#f_Margen').value);
+  if (costo <= 0) return toast('Cargá primero el costo.', true);
+  if (m < 0 || m >= 100) return toast('El margen debe estar entre 0 y 99.', true);
+  $('#f_Precio').value = Math.round(costo / (1 - m / 100) / 500) * 500;
+  mostrarMargen();
+}
+function mostrarMargen() {
+  const el = $('#mgnow');
+  if (!el) return;
+  const c = N($('#f_Costo').value), pr = N($('#f_Precio').value);
+  el.innerHTML = pr > 0 ? (c > pr ? '<span class="bad">⚠ el costo supera al precio</span>' : `Margen actual: <b>${Math.round((pr - c) / pr * 100)} %</b> · ganancia ${gs(pr - c)}`) : '';
 }
 function openProductForm(prefill, after) {
   const ex = prefill && prefill.Codigo ? byCode(prefill.Codigo) : null;
   const vals = Object.assign({}, ex || {}, prefill && !ex ? prefill : {});
   openForm(ex ? 'Editar producto' : 'Nuevo producto', productFields(!ex), vals, async o => {
     if (ex) o.Codigo = ex.Codigo;
+    delete o.Margen;
+    if (N(o.Precio) > 0 && N(o.Costo) > N(o.Precio) && !(await askConfirm('El costo es mayor que el precio de venta: se vendería con pérdida. ¿Guardar igual?'))) throw new Error('Revisá el costo y el precio.');
     ['Costo', 'Precio', 'StockMin', 'StockInicial'].forEach(k => { if (o[k] === '') o[k] = 0; });
     o.IVA = N(o.IVA);
     const r = await call('guardar', { tabla: 'Productos', data: o });
@@ -31,12 +49,20 @@ function openProductForm(prefill, after) {
     toast(ex ? 'Producto actualizado' : 'Producto creado');
     if (after) after(byCode(r.codigo));
     else if (S.view === 'productos') go('productos');
-  }, { wide: true, intro: '<datalist id="dl-cats">' + categorias().map(c => `<option value="${esc(c)}">`).join('') + '</datalist>' });
+  }, {
+    wide: true, intro: '<datalist id="dl-cats">' + categorias().map(c => `<option value="${esc(c)}">`).join('') + '</datalist>',
+    after: () => {
+      $('#f_Precio').parentElement.insertAdjacentHTML('beforeend', '<small id="mgnow" class="muted"></small>');
+      $('#f_Precio').addEventListener('input', mostrarMargen);
+      $('#f_Costo').addEventListener('input', mostrarMargen);
+      mostrarMargen();
+    }
+  });
 }
 VIEWS.productos = async main => {
   const F = S.tab.prodF || (S.tab.prodF = { q: '', cat: '', inact: false });
   const sel = new Set();
-  main.innerHTML = `<div class="top"><h2>Productos</h2><button id="p_lbl">🏷 Etiquetas con código de barras</button><button class="pri" id="p_new">+ Nuevo producto</button></div>
+  main.innerHTML = `<div class="top"><h2>Productos</h2><button id="p_prc">% Actualizar precios</button><button id="p_lbl">🏷 Etiquetas con código de barras</button><button class="pri" id="p_new">+ Nuevo producto</button></div>
     <div class="row" style="margin-bottom:.6rem"><input id="p_q" class="grow" placeholder="Buscar por nombre, código o código de barras" value="${esc(F.q)}">
     <select id="p_cat"><option value="">Todas las categorías</option>${categorias().map(c => `<option ${c === F.cat ? 'selected' : ''}>${esc(c)}</option>`).join('')}</select>
     <label class="row"><input type="checkbox" id="p_in" ${F.inact ? 'checked' : ''}> ver inactivos</label></div><div id="pl"></div>`;
@@ -58,6 +84,7 @@ VIEWS.productos = async main => {
   $('#p_new').onclick = () => openProductForm({});
   $('#pl').addEventListener('change', e => { const c = e.target.dataset.sel; if (c) { e.target.checked ? sel.add(c) : sel.delete(c); } });
   $('#p_lbl').onclick = () => labelsDialog(Array.from(sel));
+  $('#p_prc').onclick = preciosDialog;
   draw();
 };
 const editarProducto = c => openProductForm({ Codigo: c });
@@ -66,6 +93,42 @@ async function toggleProducto(c) {
   if (p.Activo !== 'NO' && !(await askConfirm(`¿Dar de baja "${p.Nombre}"? Se conserva el historial y se puede reactivar.`))) return;
   if (!(await act(() => call('eliminar', { tabla: 'Productos', key: { Codigo: c }, activo: p.Activo === 'NO' ? 'SI' : 'NO' })))) return;
   await load(); go('productos');
+}
+/* Sube o baja precios en un % a una categoría, un proveedor o todo, con vista previa antes de aplicar. */
+function preciosDialog() {
+  const fields = [
+    { k: 'categoria', label: 'Categoría', options: [{ v: '', l: 'Todas' }].concat(categorias().map(c => ({ v: c, l: c }))) },
+    { k: 'proveedorId', label: 'Proveedor', options: [{ v: '', l: 'Todos' }].concat(S.provs.filter(x => x.Activo !== 'NO').map(x => ({ v: x.ID, l: x.Nombre }))) },
+    { k: 'porcentaje', label: '% de cambio (negativo = baja)', type: 'number', step: 'any', def: 10 },
+    { k: 'redondeo', label: 'Redondear a', options: [{ v: 0, l: 'Sin redondeo' }, { v: 100, l: '100 Gs.' }, { v: 500, l: '500 Gs.' }, { v: 1000, l: '1.000 Gs.' }], def: 500 }
+  ];
+  const calcular = () => {
+    const f = readForm(fields), pct = N(f.porcentaje), red = N(f.redondeo);
+    const afectados = [];
+    S.prods.forEach(p => {
+      if (p.Activo === 'NO' || (f.categoria && String(p.Categoria).toLowerCase() !== f.categoria.toLowerCase()) || (f.proveedorId && p.ProveedorID !== f.proveedorId)) return;
+      let nuevo = Math.round(N(p.Precio) * (1 + pct / 100));
+      if (red > 1) nuevo = Math.round(nuevo / red) * red;
+      if (nuevo !== Math.round(N(p.Precio))) afectados.push({ p, nuevo });
+    });
+    return afectados;
+  };
+  const preview = () => {
+    const a = calcular(), el = $('#prv');
+    if (!el) return;
+    el.innerHTML = !a.length ? '<span class="muted">Ningún producto cambiaría con estos filtros.</span>' :
+      `<b>${a.length}</b> productos cambian. Ejemplos:<br>` + a.slice(0, 4).map(x => `${esc(x.p.Nombre)}: ${gs(x.p.Precio)} → <b>${gs(x.nuevo)}</b>`).join('<br>');
+  };
+  openForm('Actualizar precios en bloque', fields, {}, async o => {
+    const n = calcular().length;
+    if (!n) throw new Error('Ningún producto cambiaría con estos filtros.');
+    if (!(await askConfirm(`Se cambiará el precio de ${n} productos. Queda registrado en la hoja "CambiosPrecio". ¿Continuar?`))) throw new Error('Cancelado');
+    const r = await call('ajustarPrecios', { categoria: o.categoria, proveedorId: o.proveedorId, porcentaje: N(o.porcentaje), redondeo: N(o.redondeo) });
+    await load(); toast(`Precios actualizados: ${r.cambiados} productos`); go('productos');
+  }, {
+    saveLabel: 'Aplicar', intro: '<p class="muted">El cambio se aplica al precio de venta de los productos activos que coincidan.</p>',
+    after: () => { $$('#gform select,#gform input').forEach(el => el.addEventListener('input', preview)); $('#gform').insertAdjacentHTML('beforeend', '<div id="prv" style="margin-top:.8rem"></div>'); preview(); }
+  });
 }
 function labelsDialog(codes) {
   const pre = codes.length ? codes : [];
@@ -89,7 +152,7 @@ function labelsDialog(codes) {
 VIEWS.inventario = async main => {
   const cur = S.tab.inv || 'stock';
   main.innerHTML = '<div class="top"><h2>Inventario</h2></div>' +
-    tabsHTML('inv', [['stock', 'Stock'], ['repo', 'Reposición'], ['frec', 'Entradas y salidas'], ['mov', 'Movimientos'], ['aj', 'Ajustes y mermas'], ['conteo', 'Conteo físico'], ['transf', 'Transformar']], cur) + '<div id="ib"></div>';
+    tabsHTML('inv', [['stock', 'Stock'], ['repo', 'Reposición'], ['frec', 'Entradas y salidas'], ['mov', 'Movimientos'], ['aj', 'Ajustes y mermas'], ['conteo', 'Conteo físico'], ['transf', 'Transformar'], ['audit', 'Auditoría']], cur) + '<div id="ib"></div>';
   bindTabs(main, 'inv', () => VIEWS.inventario(main));
   await INV[cur]($('#ib'));
 };
@@ -122,10 +185,11 @@ function ajusteRapido(code) {
 INV.repo = async box => {
   const rows = await call('alertas');
   if (!rows.length) { box.innerHTML = '<div class="card okc center">✔ Ningún producto está en o por debajo de su stock mínimo.</div>'; return; }
-  box.innerHTML = `<p class="muted">Productos en o bajo el mínimo. La cantidad sugerida cubre ${esc(S.cfg.DiasCobertura || 30)} días según lo vendido en los últimos 30 días (o el doble del mínimo). Se crea una orden por proveedor.</p>` +
+  box.innerHTML = `<p class="muted">Productos en o bajo el mínimo. La cantidad sugerida cubre ${esc(S.cfg.DiasCobertura || 30)} días según lo vendido en los últimos 30 días (o el doble del mínimo) y ya descuenta lo que está en camino en órdenes pendientes. Se crea una orden por proveedor.</p>` +
     table([
-      { h: '', f: r => `<input type="checkbox" data-rc="${esc(r.codigo)}" checked style="width:auto">` }, { h: 'Producto', f: r => esc(r.producto) },
+      { h: '', f: r => `<input type="checkbox" data-rc="${esc(r.codigo)}" ${N(r.sugerida) > 0 ? 'checked' : ''} style="width:auto">` }, { h: 'Producto', f: r => esc(r.producto) },
       { h: 'Stock', r: 1, f: r => `<span class="bad">${qty(r.stock)}</span>` }, { h: 'Mín.', r: 1, f: r => qty(r.minimo) }, { h: 'Vendido 30d', r: 1, f: r => qty(r.vendido30) },
+      { h: 'En camino', r: 1, f: r => N(r.pedido) > 0 ? `<span class="okc">${qty(r.pedido)}</span>` : '<span class="muted">—</span>' },
       { h: 'Pedir', r: 1, f: r => `<input type="number" min="0" step="any" data-rq="${esc(r.codigo)}" value="${r.sugerida}">` },
       { h: 'Proveedor', f: r => r.proveedor ? esc(r.proveedor) : badge('sin proveedor', 'y') }
     ], rows) + '<div class="row" style="margin-top:.8rem"><button class="pri" id="r_go">Crear órdenes de compra</button></div>';
@@ -161,7 +225,7 @@ INV.mov = async box => {
     if (!rows) return;
     $('#ml').innerHTML = table([{ h: 'Fecha', f: r => esc(short(r.Fecha)), nw: 1 }, { h: 'Producto', f: r => esc(r.Producto) }, { h: 'Tipo', f: r => badge(r.Tipo) },
       { h: 'Cantidad', r: 1, f: r => `<b class="${N(r.Cantidad) < 0 ? 'bad' : 'okc'}">${N(r.Cantidad) > 0 ? '+' : ''}${qty(r.Cantidad)}</b>` }, { h: 'Stock', r: 1, f: r => qty(r.StockResultante) },
-      { h: 'Referencia', f: r => esc(r.Referencia) }, { h: 'Obs.', f: r => esc(r.Obs) }], rows, { empty: 'Sin movimientos.', max: '65vh' });
+      { h: 'Referencia', f: r => esc(r.Referencia) }, { h: 'Obs.', f: r => esc(r.Obs) }, { h: 'Operador', f: r => esc(r.Operador) }], rows, { empty: 'Sin movimientos.', max: '65vh' });
   };
   $('#m_go').onclick = run; run();
 };
@@ -181,11 +245,11 @@ INV.aj = async box => {
     if (!p) return toast('Elegí un producto válido.', true);
     if (!N($('#a_c').value)) return toast('Indicá la cantidad.', true);
     if (!(await act(() => call('ajustar', { codigo: p.Codigo, tipo: $('#a_t').value, cantidad: N($('#a_c').value), motivo: $('#a_m').value })))) return;
-    await load(); toast('Ajuste registrado'); INV.aj(box);
+    toast('Ajuste registrado'); INV.aj(box);
   };
   const rows = await call('listar', { tabla: 'Ajustes', limit: 200 });
   $('#al').innerHTML = table([{ h: 'Fecha', f: r => esc(short(r.Fecha)), nw: 1 }, { h: 'Producto', f: r => esc(r.Producto) }, { h: 'Tipo', f: r => badge(r.Tipo, r.Tipo === 'Merma' || r.Tipo === 'Rotura' ? 'r' : '') },
-    { h: 'Antes', r: 1, f: r => qty(r.Antes) }, { h: 'Cambio', r: 1, f: r => (N(r.Delta) > 0 ? '+' : '') + qty(r.Delta) }, { h: 'Después', r: 1, f: r => qty(r.Despues) }, { h: 'Motivo', f: r => esc(r.Motivo) }], rows, { empty: 'Sin ajustes.' });
+    { h: 'Antes', r: 1, f: r => qty(r.Antes) }, { h: 'Cambio', r: 1, f: r => (N(r.Delta) > 0 ? '+' : '') + qty(r.Delta) }, { h: 'Después', r: 1, f: r => qty(r.Despues) }, { h: 'Motivo', f: r => esc(r.Motivo) }, { h: 'Operador', f: r => esc(r.Operador) }], rows, { empty: 'Sin ajustes.' });
 };
 
 INV.conteo = box => {
@@ -218,9 +282,33 @@ INV.conteo = box => {
     if (!(await askConfirm(`¿Aplicar el conteo de ${items.length} productos? El stock del sistema se ajusta a lo contado.`))) return;
     const r = await act(() => call('conteoLote', { items, motivo: 'Conteo físico' }));
     if (!r) return;
-    await load(); toast(`Conteo aplicado: ${r.ajustados} productos ajustados`); S.tab.inv = 'stock'; go('inventario');
+    toast(`Conteo aplicado: ${r.ajustados} productos ajustados`); S.tab.inv = 'stock'; go('inventario');
   };
   draw();
+};
+
+INV.audit = box => {
+  box.innerHTML = `<div class="card"><p>Compara el stock de cada producto con la suma de todos sus movimientos (compras, ventas, ajustes…). Si alguien editó el stock a mano en la hoja, aparece acá.</p>
+    <button class="pri" id="au_go">Revisar ahora</button></div><div id="au"></div>`;
+  $('#au_go').onclick = async () => {
+    $('#au').innerHTML = '<p class="muted">Revisando…</p>';
+    const r = await act(() => call('auditoriaStock'));
+    if (!r) return;
+    if (!r.diferencias.length) { $('#au').innerHTML = `<div class="card okc center">✔ Todo coincide: ${r.revisados} productos y ${r.movimientos} movimientos revisados.</div>`; return; }
+    $('#au').innerHTML = `<p class="bad"><b>${r.diferencias.length}</b> productos no coinciden.</p>` + table([
+      { h: '', f: d => `<input type="checkbox" data-ac="${esc(d.codigo)}" checked style="width:auto">` }, { h: 'Producto', f: d => esc(d.producto) },
+      { h: 'Stock en la hoja', r: 1, f: d => qty(d.stock) }, { h: 'Según movimientos', r: 1, f: d => qty(d.calculado) }, { h: 'Diferencia', r: 1, f: d => `<b class="bad">${d.dif > 0 ? '+' : ''}${qty(d.dif)}</b>` }
+    ], r.diferencias) + `<p class="muted" style="margin-top:.6rem">"Corregir" deja el stock igual a lo que indican los movimientos y lo anota en Ajustes como "Auditoría". Si en realidad el número de la hoja era el correcto, usá "Conteo físico".</p>
+    <button class="pri" id="au_fix">Corregir los seleccionados</button>`;
+    $('#au_fix').onclick = async () => {
+      const codigos = $$('[data-ac]').filter(c => c.checked).map(c => c.dataset.ac);
+      if (!codigos.length) return toast('Elegí al menos un producto.', true);
+      if (!(await askConfirm(`¿Corregir el stock de ${codigos.length} productos?`))) return;
+      const x = await act(() => call('corregirStock', { codigos }));
+      if (!x) return;
+      toast(`Stock corregido en ${x.corregidos} productos`); INV.audit(box);
+    };
+  };
 };
 
 INV.transf = box => {
@@ -267,7 +355,7 @@ INV.transf = box => {
     if (!insumos().length) return toast('Agregá al menos un insumo.', true);
     const r = await act(() => call('transformar', { codigoFinal: T.final, cantidad, insumos: insumos().map(i => ({ codigo: i.codigo, cant: N(i.cant) * f })) }));
     if (!r) return;
-    await load(); toast(`Transformación lista. Costo unitario: ${money(r.costoUnit)}`); INV.transf(box);
+    toast(`Transformación lista. Costo unitario: ${money(r.costoUnit)}`); INV.transf(box);
   };
   $('#t_save').onclick = () => {
     if (!T.final || !insumos().length) return toast('Elegí el producto final y los insumos.', true);

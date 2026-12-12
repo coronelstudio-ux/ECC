@@ -247,7 +247,10 @@ VIEWS.config = async main => {
     { k: 'PieTicket', label: 'Pie del ticket', type: 'textarea', full: true },
     { k: 'StockNegativo', label: '¿Permitir vender sin stock?', options: [{ v: 'NO', l: 'No' }, { v: 'SI', l: 'Sí' }] },
     { k: 'DiasCobertura', label: 'Días de cobertura para reposición', type: 'number', min: 1 },
-    { k: 'AutoImprimir', label: 'Imprimir ticket automáticamente', options: [{ v: 'NO', l: 'No' }, { v: 'SI', l: 'Sí' }] }
+    { k: 'AutoImprimir', label: 'Imprimir ticket automáticamente', options: [{ v: 'NO', l: 'No' }, { v: 'SI', l: 'Sí' }] },
+    { k: 'AnchoTicket', label: 'Ancho del papel del ticket', options: [{ v: '80', l: '80 mm' }, { v: '58', l: '58 mm' }] },
+    { k: 'Operadores', label: 'Nombres de quienes operan (separados por coma)', full: true },
+    { k: 'MargenSugerido', label: 'Margen sugerido al cargar productos (%)', type: 'number', min: 0 }
   ];
   main.innerHTML = `<div class="top"><h2>Configuración</h2></div><div class="grid g2">
     <div class="card"><h3>Negocio y ticket</h3><form id="cf">${formHTML(fields, S.cfg)}<div class="foot" style="display:flex;justify-content:flex-end;margin-top:.8rem"><button class="pri">Guardar</button></div></form></div>

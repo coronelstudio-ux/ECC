@@ -7,14 +7,17 @@ const crypto = require('crypto');
 
 function makeSheet(name) {
   const grid = [];
+  let maxRows = 1000; // igual que una hoja nueva de Google Sheets
   const sh = {
     name,
     getLastRow() { let n = 0; grid.forEach((r, i) => { if (r && r.some(v => v !== '' && v !== undefined)) n = i + 1; }); return n; },
-    getMaxRows() { return 1000; },
+    getMaxRows() { return maxRows; },
+    insertRowsAfter(pos, n) { if (pos > maxRows) throw new Error('Posición fuera de rango'); maxRows += n; },
     setFrozenRows() {},
     appendRow(r) { grid[sh.getLastRow()] = r.slice(); },
     getRange(r, c, nr, nc) {
       nr = nr || 1; nc = nc || 1;
+      if (r < 1 || c < 1 || r - 1 + nr > maxRows || c - 1 + nc > 26) throw new Error('The coordinates of the range are outside the dimensions of the sheet.');
       const rng = {
         getValues() { const out = []; for (let i = 0; i < nr; i++) { const row = []; for (let j = 0; j < nc; j++) { const v = (grid[r - 1 + i] || [])[c - 1 + j]; row.push(v === undefined ? '' : v); } out.push(row); } return out; },
         setValues(vals) { vals.forEach((row, i) => { grid[r - 1 + i] = grid[r - 1 + i] || []; row.forEach((v, j) => { grid[r - 1 + i][c - 1 + j] = v; }); }); return rng; },
