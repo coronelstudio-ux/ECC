@@ -231,6 +231,7 @@ function onOpen() {
   try {
     SpreadsheetApp.getUi().createMenu('Control de Stock')
       .addItem('Preparar hoja (setup)', 'setup')
+      .addItem('Verificar instalación', 'verificarInstalacionMenu')
       .addItem('Respaldar ahora', 'respaldarAhora')
       .addItem('Activar respaldo diario', 'activarRespaldoDiario')
       .addToUi();
@@ -1449,4 +1450,50 @@ function quitarFoto(p) {
   flush(ctx);
   if (antes) { try { DriveApp.getFileById(antes).setTrashed(true); } catch (e) { /* ya no existe */ } }
   return { foto: '' };
+}
+
+// ---------------------------------------------------------------- verificación de la instalación
+
+function fnv1a_(str) {
+  let h = 0x811c9dc5;
+  for (let i = 0; i < str.length; i++) { h ^= str.charCodeAt(i); h = Math.imul(h, 0x01000193) >>> 0; }
+  return h.toString(36);
+}
+function lineasNormalizadas_(text) {
+  const lines = String(text).replace(/\r\n?/g, '\n').split('\n').map(function (l) { return l.replace(/\s+$/, ''); });
+  while (lines.length && lines[lines.length - 1] === '') lines.pop();
+  return lines;
+}
+/**
+ * Compara cada archivo HTML pegado en Apps Script con la versión esperada (Manifest.gs) y dice cuál no coincide y en qué líneas.
+ * Ejecutar desde el editor (elegir "verificarInstalacion" y Ejecutar; el resultado queda en el registro de ejecución)
+ * o desde el menú "Control de Stock → Verificar instalación" de la hoja.
+ */
+function verificarInstalacion() {
+  const informe = [];
+  Object.keys(MANIFEST).forEach(function (name) {
+    let txt;
+    try { txt = HtmlService.createHtmlOutputFromFile(name).getContent(); }
+    catch (e) { informe.push('FALTA el archivo "' + name + '". En Apps Script debe llamarse exactamente ' + name + ' (sin ".html" repetido).'); return; }
+    const lines = lineasNormalizadas_(txt);
+    const esp = MANIFEST[name];
+    const hs = esp.h.split(',');
+    const dif = [];
+    for (let i = 0; i < Math.max(lines.length, esp.n); i++) {
+      if (i >= lines.length || i >= esp.n || fnv1a_(lines[i]) !== hs[i]) dif.push(i + 1);
+    }
+    if (!dif.length) { informe.push('OK ' + name + ' (' + esp.n + ' líneas)'); return; }
+    let msg = 'DIFERENTE ' + name + ': tiene ' + lines.length + ' líneas y debería tener ' + esp.n + '. ';
+    msg += 'Primeras líneas distintas: ' + dif.slice(0, 8).join(', ') + (dif.length > 8 ? ' … (' + dif.length + ' en total)' : '') + '. ';
+    msg += lines.length < esp.n ? 'Parece que el archivo quedó incompleto o es una versión anterior: volvé a pegarlo entero.' : 'Revisá esas líneas contra el original o volvé a pegar el archivo entero.';
+    informe.push(msg);
+  });
+  const todoOk = informe.every(function (l) { return l.indexOf('OK ') === 0; });
+  const texto = (todoOk ? 'Instalación correcta: todos los archivos coinciden con la versión ' + APP_VERSION + '.\n' : 'Hay archivos que no coinciden:\n') + informe.join('\n');
+  Logger.log(texto);
+  return texto;
+}
+function verificarInstalacionMenu() {
+  const t = verificarInstalacion();
+  try { SpreadsheetApp.getUi().alert(t); } catch (e) { /* sin interfaz */ }
 }

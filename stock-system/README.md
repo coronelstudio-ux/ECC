@@ -26,7 +26,7 @@ Montos en guaraníes con IVA incluido (10 %, 5 % y exento).
 
 1. Abrí la hoja **Control de Stock** → menú **Extensiones → Apps Script**.
 2. Creá estos archivos con **exactamente** estos nombres y pegá el contenido de cada uno:
-   - Script: `Code.gs`
+   - Script: `Code.gs` y `Manifest.gs` (este último se genera con `node stock-system/tools/gen-manifest.js` y sirve para verificar la instalación)
    - HTML: `Index`, `Styles`, `ClientCore`, `ClientSales`, `ClientStock`, `ClientAdmin`
      (en Apps Script se crean con **+ → HTML** y el nombre se escribe sin `.html`).
 3. En **Configuración del proyecto** activá "Mostrar el archivo de manifiesto appsscript.json" y reemplazá su contenido por el de `appsscript.json`.
@@ -55,6 +55,13 @@ Al crear un producto desde el celular, "Sacar foto" abre la cámara trasera.
   de cada proveedor. Los llamados a las APIs están hechos según su documentación pero **no se probaron contra los servicios reales** (solo con simulación): usá "Guardar y probar" y mejorá una foto de prueba antes de depender de esto.
 - La foto mejorada siempre se muestra para revisarla antes de guardar; la IA puede alterar detalles del producto.
 - Las fotos se comparten por enlace (solo lectura) para poder mostrarse en el sistema. Si tu cuenta de Google bloquea eso, solo se verán desde tu misma cuenta.
+
+## Si algo no funciona después de pegar los archivos
+
+En el editor de Apps Script elegí la función **`verificarInstalacion`** y presioná Ejecutar (o, desde la hoja, menú *Control de Stock → Verificar instalación*).
+Compara cada archivo pegado con la versión esperada y dice cuál no coincide y en qué líneas (archivo incompleto, versión anterior, nombre mal escrito).
+Dentro del sistema, una franja roja arriba avisa si falta algún archivo o hay versiones mezcladas.
+Después de editar cualquier `.html` hay que regenerar `Manifest.gs` (`node stock-system/tools/gen-manifest.js`); una prueba lo controla.
 
 ## Primer uso recomendado
 

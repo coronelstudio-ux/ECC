@@ -518,4 +518,29 @@ test('IA: OpenAI envía la imagen como archivo y se puede desactivar', () => {
   fail('mejorarFoto', { imagen: PNG }, /no está activada/);
 });
 
+test('verificarInstalacion: detecta archivos incompletos, distintos o faltantes', () => {
+  const fs = require('fs'), path = require('path');
+  const real = n => fs.readFileSync(path.join(__dirname, '..', n + '.html'), 'utf8');
+  assert.match(ctx.verificarInstalacion(), /Instalación correcta/);
+  ctx.__html = { ClientStock: real('ClientStock').replace(/\n/g, '\r\n') };
+  assert.match(ctx.verificarInstalacion(), /Instalación correcta/, 'los saltos de línea de Windows no cuentan');
+  const lines = real('ClientStock').split('\n');
+  lines[69] = lines[69].replace('(', '{');
+  ctx.__html = { ClientStock: lines.join('\n') };
+  const r1 = ctx.verificarInstalacion();
+  assert.match(r1, /DIFERENTE ClientStock/);
+  assert.match(r1, /Primeras líneas distintas: 70\b/);
+  ctx.__html = { ClientStock: lines.slice(0, 200).join('\n'), Styles: null };
+  const r2 = ctx.verificarInstalacion();
+  assert.match(r2, /ClientStock: tiene 200 líneas/);
+  assert.match(r2, /FALTA el archivo "Styles"/);
+  ctx.__html = null;
+});
+
+test('Manifest.gs está al día con los archivos HTML', () => {
+  const { build } = require('../tools/gen-manifest');
+  const fs = require('fs'), path = require('path');
+  assert.strictEqual(fs.readFileSync(path.join(__dirname, '..', 'Manifest.gs'), 'utf8'), build(), 'ejecutá: node stock-system/tools/gen-manifest.js');
+});
+
 console.log(`\n${passed} pruebas OK` + (process.exitCode ? ' (con fallos)' : ''));

@@ -56,6 +56,8 @@ function makeContext() {
     PropertiesService: { getScriptProperties: () => ({ getProperty: k => (k in propStore ? propStore[k] : null), setProperty: (k, v) => { propStore[k] = String(v); }, deleteProperty: k => { delete propStore[k]; } }) },
     UrlFetchApp: { fetch: (url, opts) => { const r = ctx.__fetch ? ctx.__fetch(url, opts) : { code: 599, body: 'sin red' }; return { getResponseCode: () => r.code, getContentText: () => r.body }; } },
     DriveApp: driveMock,
+    Logger: { log() {} },
+    HtmlService: { createHtmlOutputFromFile: n => { const o = ctx.__html && ctx.__html[n]; if (o === null) throw new Error('No existe'); return { getContent: () => (o !== undefined ? o : fs.readFileSync(path.join(__dirname, '..', n + '.html'), 'utf8')) }; } },
     LockService: { getScriptLock: () => ({ waitLock() {}, releaseLock() {} }) },
     CacheService: { getScriptCache: () => ({ get: k => cacheStore[k] || null, put: (k, v) => { cacheStore[k] = v; }, remove: k => { delete cacheStore[k]; } }) },
     Utilities: {
@@ -73,6 +75,7 @@ function makeContext() {
   };
   vm.createContext(ctx);
   vm.runInContext(fs.readFileSync(path.join(__dirname, '..', 'Code.gs'), 'utf8'), ctx);
+  vm.runInContext(fs.readFileSync(path.join(__dirname, '..', 'Manifest.gs'), 'utf8').replace('const MANIFEST', 'var MANIFEST'), ctx);
   return ctx;
 }
 
