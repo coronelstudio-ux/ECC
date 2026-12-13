@@ -54,6 +54,15 @@ Si después editás el código, volvé a implementar con **Gestionar implementac
 - [ ] Probó una venta, una compra y un respaldo.
 - [ ] Sabe que las claves de IA son suyas y se cargan en *Configuración*.
 
+## Productos que se compran por paquete
+
+- En la ficha del producto, **"Unidades por paquete"** (por ejemplo 12). Vacío = no se compra por paquete. El stock, el costo y los reportes siempre están en **unidades**.
+- **Compras (entrada y orden)**: cada línea tiene "Comprar por: Unidad / Paquete". Con *Paquete* se cargan los paquetes, las unidades que trae cada uno y el costo **del paquete**; el sistema calcula las unidades que entran al stock y el costo por unidad (5 paq × 12 u a 36.000 = 60 unidades a 3.000). Al cambiar de modo el costo se convierte solo. En el historial y en la orden impresa queda anotado "5 paq × 12".
+- **Pedido de compra desde Productos**: los productos con paquete se piden por paquete (se puede pasar a unidades).
+- **Ventas**: el producto se sigue vendiendo por unidad. Junto al stock aparece la etiqueta **P/12**; tocarla agrega al carrito un paquete (12 unidades) y tocar el producto agrega una unidad. No hay un precio de paquete aparte: vale unidades × precio unitario.
+- **Inventario y Productos**: muestran la etiqueta P/12 y, en Inventario, cuántos paquetes completos hay ("= 5 paq y 3 u").
+- Si el paquete se abre y se vende suelto no hay que hacer nada, porque el stock ya está en unidades. Para productos cuyo paquete cerrado se vende como otro artículo usá *Transformación* (receta: 1 paquete rinde 12 unidades).
+
 ## Seguridad
 
 - El acceso es por un código que se guarda con sal y hash SHA-256 (nunca en texto). Tras 5 intentos fallidos seguidos hay bloqueo, que crece con cada tanda (5, 10, 15… hasta 60 minutos). La sesión dura 6 horas y "Salir" la invalida en el servidor.
@@ -117,6 +126,8 @@ Después de editar cualquier `.html` hay que regenerar `Manifest.gs` (`node stoc
 - **Hojas grandes**: las pestañas se amplían solas al llegar al límite de filas de Google Sheets.
 
 ## Actualizar una versión anterior
+
+Si actualizás desde una versión previa a los paquetes, ejecutá `setup` una vez más (no borra datos): agrega los encabezados nuevos `UnidPaq` (Productos) y `Paq`, `PorPaq` (DetalleCompras y DetalleOrdenes).
 
 Pegá los archivos nuevos (incluido `appsscript.json`, que agrega el permiso para conectarse a servicios externos) y ejecutá `setup` otra vez: agrega las columnas nuevas (Operador, Recibido, PrecioLista, Foto) y la pestaña `CambiosPrecio` sin borrar datos.
 Volvé a implementar con una nueva versión; Google te pedirá aceptar los permisos nuevos.

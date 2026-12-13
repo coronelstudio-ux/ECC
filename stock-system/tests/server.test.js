@@ -529,11 +529,12 @@ test('verificarInstalacion: detecta archivos incompletos, distintos o faltantes'
   ctx.__html = { ClientCore: real('ClientCore').replace(/\/\* .*? \*\//g, ''), Index: real('Index').replace(/<\?!= include\('(\w+)'\) \?>/g, '') };
   assert.match(ctx.verificarInstalacion(), /Instalación correcta/, 'Apps Script quita comentarios y evalúa include: no son diferencias');
   const lines = real('ClientStock').split('\n');
-  lines[69] = lines[69].replace('(', '{');
+  const k = lines.findIndex((l, i) => i >= 69 && /^[^\/*]*\(/.test(l) && !/<\?/.test(l));
+  lines[k] = lines[k].replace('(', '{');
   ctx.__html = { ClientStock: lines.join('\n') };
   const r1 = ctx.verificarInstalacion();
   assert.match(r1, /DIFERENTE ClientStock/);
-  assert.match(r1, /Primeras líneas distintas: 70\b/);
+  assert.match(r1, new RegExp('Primeras líneas distintas: ' + (k + 1) + '\\b'));
   ctx.__html = { ClientStock: lines.slice(0, 200).join('\n'), Styles: null };
   const r2 = ctx.verificarInstalacion();
   assert.match(r2, /ClientStock: tiene 200 líneas/);
@@ -566,6 +567,42 @@ test('pedido de compra desde productos: una orden por proveedor, validaciones y 
   assert.ok(rec.estado === 'Recibida');
   const r2 = ok('pedidoCompra', { proveedorId: b, items: [{ codigo: 'PED2', cant: 1 }] });
   assert.strictEqual(r2.ordenes.length, 1, 'el proveedor general cubre a los que no tienen uno');
+});
+
+test('compra por paquete: entra en unidades, costo por unidad y queda anotado el paquete', () => {
+  const prov = ok('bootstrap').proveedores[0].ID;
+  fail('guardar', { tabla: 'Productos', data: { Codigo: 'VAS', Nombre: 'Vaso', Costo: 0, Precio: 5000, UnidPaq: 1 } }, /Unidades por paquete/);
+  fail('guardar', { tabla: 'Productos', data: { Codigo: 'VAS', Nombre: 'Vaso', Costo: 0, Precio: 5000, UnidPaq: 2.5 } }, /Unidades por paquete/);
+  ok('guardar', { tabla: 'Productos', data: { Codigo: 'VAS', Nombre: 'Vaso', Costo: 0, Precio: 5000, UnidPaq: 12 } });
+  assert.strictEqual(prod('VAS').UnidPaq, 12);
+  fail('compra', { proveedorId: prov, items: [{ codigo: 'VAS', paq: 5, porPaq: 1, costoPaq: 36000 }] }, /unidades trae el paquete/);
+  fail('compra', { proveedorId: prov, items: [{ codigo: 'VAS', paq: 2.5, porPaq: 12, costoPaq: 36000 }] }, /número entero/);
+  fail('compra', { proveedorId: prov, items: [{ codigo: 'VAS', paq: 1, porPaq: 12, costoPaq: -1 }] }, /Costo inválido/);
+  assert.strictEqual(prod('VAS').Stock, 0, 'las compras inválidas no tocan el stock');
+  const c = ok('compra', { proveedorId: prov, items: [{ codigo: 'VAS', paq: 5, porPaq: 12, costoPaq: 36000 }] });
+  assert.strictEqual(prod('VAS').Stock, 60, '5 paquetes de 12 = 60 unidades');
+  assert.strictEqual(prod('VAS').Costo, 3000, 'costo por unidad');
+  assert.strictEqual(c.compra.Total, 180000, 'el total es paquetes × costo del paquete');
+  const d = ok('detalle', { tipo: 'compra', id: c.compra.ID }).items[0];
+  assert.deepStrictEqual([d.Cant, d.Costo, d.Subtotal, d.Paq, d.PorPaq], [60, 3000, 180000, 5, 12]);
+  ok('devolverCompra', { id: c.compra.ID, items: [{ codigo: 'VAS', cant: 12 }], motivo: 'un paquete roto' });
+  assert.strictEqual(prod('VAS').Stock, 48, 'las devoluciones siguen siendo por unidad');
+  const v = ok('venta', { items: [{ codigo: 'VAS', cant: 12 }], pagos: [{ metodo: 'Efectivo', monto: 60000 }] });
+  assert.strictEqual(v.venta.Total, 60000, 'vender un paquete = vender 12 unidades al precio unitario');
+  assert.strictEqual(prod('VAS').Stock, 36);
+});
+
+test('orden de compra por paquete: se recibe en unidades y muestra los paquetes pedidos', () => {
+  const prov = ok('bootstrap').proveedores[0].ID;
+  const r = ok('pedidoCompra', { proveedorId: prov, items: [{ codigo: 'VAS', paq: 3, porPaq: 12, costoPaq: 33000 }] });
+  assert.strictEqual(r.ordenes[0].total, 99000);
+  const det = ok('detalle', { tipo: 'orden', id: r.ordenes[0].id });
+  assert.deepStrictEqual([det.items[0].Cant, det.items[0].Costo, det.items[0].Paq, det.items[0].PorPaq], [36, 2750, 3, 12]);
+  const rec = ok('recibirOrden', { id: r.ordenes[0].id, items: [{ codigo: 'VAS', cant: 24, costo: 2750 }] });
+  assert.strictEqual(rec.estado, 'Parcial', 'llegaron 2 de 3 paquetes');
+  assert.strictEqual(prod('VAS').Stock, 60);
+  const sin = ok('pedidoCompra', { proveedorId: prov, items: [{ codigo: 'VAS', paq: 2, porPaq: 12 }] });
+  assert.strictEqual(sin.ordenes[0].total, 2 * 12 * prod('VAS').Costo, 'sin costo usa el costo actual por unidad × unidades del paquete');
 });
 
 test('acceso: el bloqueo por intentos crece y se limpia con el código correcto', () => {

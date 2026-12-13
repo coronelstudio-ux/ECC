@@ -16,16 +16,16 @@ const CASH = 'Efectivo';
 // Columnas por pestaña. Un "*" marca columnas de texto (se guardan como texto plano).
 const SCHEMA = {
   Config: 'Clave*,Valor*',
-  Productos: 'Codigo*,CodigoBarras*,Nombre*,Categoria*,Unidad*,Tipo*,ProveedorID*,Costo,Precio,IVA,StockMin,Stock,Activo*,Foto*',
+  Productos: 'Codigo*,CodigoBarras*,Nombre*,Categoria*,Unidad*,Tipo*,ProveedorID*,Costo,Precio,IVA,StockMin,Stock,Activo*,Foto*,UnidPaq',
   Clientes: 'ID*,Nombre*,RUC*,Telefono*,Direccion*,Email*,Lista*,Activo*',
   Proveedores: 'ID*,Nombre*,RUC*,Telefono*,Email*,Direccion*,Contacto*,Activo*',
   ListasPrecios: 'Nombre*,Porcentaje',
   PreciosLista: 'Lista*,Codigo*,Precio',
   Promociones: 'ID*,Nombre*,Alcance*,Valor*,Porcentaje,Lleva,Paga,MinCant,Desde*,Hasta*,Activa*',
   Compras: 'ID*,Fecha*,ProveedorID*,Proveedor*,Factura*,Total,Estado*,OrdenID*,Obs*,Operador*',
-  DetalleCompras: 'CompraID*,Codigo*,Producto*,Cant,Costo,Subtotal,CantDev',
+  DetalleCompras: 'CompraID*,Codigo*,Producto*,Cant,Costo,Subtotal,CantDev,Paq,PorPaq',
   Ordenes: 'ID*,Fecha*,ProveedorID*,Proveedor*,Estado*,Total,Obs*,Operador*',
-  DetalleOrdenes: 'OrdenID*,Codigo*,Producto*,Cant,Costo,Subtotal,Recibido',
+  DetalleOrdenes: 'OrdenID*,Codigo*,Producto*,Cant,Costo,Subtotal,Recibido,Paq,PorPaq',
   Ventas: 'ID*,Fecha*,ClienteID*,Cliente*,RUC*,Lista*,Bruto,Descuento,Total,Exenta,Gravada5,Gravada10,IVA5,IVA10,Vuelto,Estado*,Obs*,Operador*',
   DetalleVentas: 'VentaID*,Codigo*,Producto*,Cant,Precio,Descuento,Neto,IVA,Costo,CantDev,PrecioLista',
   Cobros: 'ID*,VentaID*,Fecha*,Metodo*,Monto,Referencia*',
@@ -650,6 +650,22 @@ function devolverVenta(p) {
 
 // ---------------------------------------------------------------- compras y órdenes
 
+/**
+ * Línea comprada "por paquete": paq paquetes de porPaq unidades a costoPaq cada uno.
+ * El stock y los costos siempre se guardan en unidades; paq/porPaq solo quedan anotados para mostrar "3 paq × 12".
+ * Devuelve null si la línea es por unidad.
+ */
+function lineaPaquete(it, prod, costoDefault) {
+  const paq = num(it.paq);
+  if (!(paq > 0)) return null;
+  const por = num(it.porPaq);
+  if (paq !== Math.floor(paq) || paq > 100000) throw new Error('Los paquetes de "' + prod.Nombre + '" deben ser un número entero.');
+  if (por < 2 || por !== Math.floor(por) || por > 100000) throw new Error('Indicá cuántas unidades trae el paquete de "' + prod.Nombre + '" (2 o más).');
+  const cp = it.costoPaq !== undefined && it.costoPaq !== '' && it.costoPaq !== null ? round0(num(it.costoPaq)) : round0(num(costoDefault) * por);
+  if (cp < 0) throw new Error('Costo inválido para ' + prod.Nombre);
+  return { cant: paq * por, costo: round0(cp / por), sub: round0(paq * cp), paq: paq, porPaq: por };
+}
+
 function crearCompra(ctx, p) {
   const prov = readAll('Proveedores').find(function (x) { return x.ID === p.proveedorId; });
   if (!prov) throw new Error('Elegí un proveedor.');
@@ -659,11 +675,12 @@ function crearCompra(ctx, p) {
   const lineas = p.items.map(function (it) {
     const prod = ctx.byCode[it.codigo];
     if (!prod) throw new Error('Producto inexistente: ' + it.codigo);
-    const cant = r3(num(it.cant));
-    const costo = round0(num(it.costo));
+    const lp = lineaPaquete(it, prod, prod.Costo);
+    const cant = lp ? lp.cant : r3(num(it.cant));
+    const costo = lp ? lp.costo : round0(num(it.costo));
     if (cant <= 0) throw new Error('Cantidad inválida para ' + prod.Nombre);
     if (costo < 0) throw new Error('Costo inválido para ' + prod.Nombre);
-    const sub = round0(cant * costo);
+    const sub = lp ? lp.sub : round0(cant * costo);
     total += sub;
     prod.Costo = costoPonderado(prod, cant, costo);
     if (num(it.precio) > 0) {
@@ -671,12 +688,12 @@ function crearCompra(ctx, p) {
       prod.Precio = round0(num(it.precio));
     }
     mover(ctx, prod.Codigo, cant, 'Compra', '', p.factura);
-    return { prod: prod, cant: cant, costo: costo, sub: sub };
+    return { prod: prod, cant: cant, costo: costo, sub: sub, paq: lp ? lp.paq : 0, porPaq: lp ? lp.porPaq : 0 };
   });
   const id = 'C-' + pad(nextSeq('compra'), 6);
   setRef(ctx, m0, id);
   const detalles = lineas.map(function (l) {
-    return { CompraID: id, Codigo: l.prod.Codigo, Producto: l.prod.Nombre, Cant: l.cant, Costo: l.costo, Subtotal: l.sub, CantDev: 0 };
+    return { CompraID: id, Codigo: l.prod.Codigo, Producto: l.prod.Nombre, Cant: l.cant, Costo: l.costo, Subtotal: l.sub, CantDev: 0, Paq: l.paq, PorPaq: l.porPaq };
   });
   const compraObj = {
     ID: id, Fecha: now(), ProveedorID: prov.ID, Proveedor: prov.Nombre, Factura: p.factura || '',
@@ -748,17 +765,18 @@ function crearOrden(p) {
   const lineas = p.items.map(function (it) {
     const prod = prods[it.codigo];
     if (!prod) throw new Error('Producto inexistente: ' + it.codigo);
-    const cant = r3(num(it.cant));
+    const lp = lineaPaquete(it, prod, prod.Costo);
+    const cant = lp ? lp.cant : r3(num(it.cant));
     if (cant <= 0) throw new Error('Cantidad inválida para ' + prod.Nombre);
-    const costo = it.costo !== undefined && it.costo !== '' ? round0(num(it.costo)) : num(prod.Costo);
+    const costo = lp ? lp.costo : (it.costo !== undefined && it.costo !== '' ? round0(num(it.costo)) : num(prod.Costo));
     if (costo < 0) throw new Error('Costo inválido para ' + prod.Nombre);
-    const sub = round0(cant * costo);
+    const sub = lp ? lp.sub : round0(cant * costo);
     total += sub;
-    return { prod: prod, cant: cant, costo: costo, sub: sub };
+    return { prod: prod, cant: cant, costo: costo, sub: sub, paq: lp ? lp.paq : 0, porPaq: lp ? lp.porPaq : 0 };
   });
   const id = 'OC-' + pad(nextSeq('orden'), 5);
   const det = lineas.map(function (l) {
-    return { OrdenID: id, Codigo: l.prod.Codigo, Producto: l.prod.Nombre, Cant: l.cant, Costo: l.costo, Subtotal: l.sub, Recibido: 0 };
+    return { OrdenID: id, Codigo: l.prod.Codigo, Producto: l.prod.Nombre, Cant: l.cant, Costo: l.costo, Subtotal: l.sub, Recibido: 0, Paq: l.paq, PorPaq: l.porPaq };
   });
   const o = { ID: id, Fecha: now(), ProveedorID: prov.ID, Proveedor: prov.Nombre, Estado: 'Pendiente', Total: total, Obs: p.obs || '', Operador: _op };
   appendObjs('Ordenes', [o]);
@@ -886,6 +904,8 @@ function validar(t, o, rows, ex) {
     if (!String(o.Nombre).trim()) throw new Error('El nombre es obligatorio.');
     if ([0, 5, 10].indexOf(num(o.IVA)) < 0) throw new Error('IVA debe ser 0, 5 o 10.');
     if (num(o.Precio) < 0 || num(o.Costo) < 0 || num(o.StockMin) < 0) throw new Error('Precio, costo y stock mínimo no pueden ser negativos.');
+    const up = num(o.UnidPaq);
+    if (up !== 0 && (up < 2 || up !== Math.floor(up) || up > 100000)) throw new Error('"Unidades por paquete" debe ser un número entero de 2 o más (o vacío si no se compra por paquete).');
     if (num(o.Precio) > 1e11 || num(o.Costo) > 1e11 || num(o.StockMin) > 1e9) throw new Error('Alguno de los valores es demasiado grande.');
     if (o.CodigoBarras) {
       const dup = rows.find(function (r) { return r.Codigo !== o.Codigo && (r.CodigoBarras === o.CodigoBarras || r.Codigo === o.CodigoBarras); });
@@ -1209,11 +1229,11 @@ function pedidoCompra(p) {
     if (!prod) throw new Error('Producto inexistente: ' + it.codigo);
     if (vistos[prod.Codigo]) throw new Error('El producto "' + prod.Nombre + '" está repetido en el pedido.');
     vistos[prod.Codigo] = 1;
-    if (num(it.cant) <= 0) throw new Error('Cantidad inválida para ' + prod.Nombre);
+    if (!(num(it.paq) > 0) && num(it.cant) <= 0) throw new Error('Cantidad inválida para ' + prod.Nombre);
     const pid = String(it.proveedorId || prod.ProveedorID || p.proveedorId || '');
     if (!pid || !provs[pid]) throw new Error('Elegí un proveedor para "' + prod.Nombre + '".');
     if (provs[pid].Activo === 'NO') throw new Error('El proveedor "' + provs[pid].Nombre + '" está dado de baja.');
-    (grupos[pid] = grupos[pid] || []).push({ codigo: prod.Codigo, cant: it.cant, costo: it.costo });
+    (grupos[pid] = grupos[pid] || []).push({ codigo: prod.Codigo, cant: it.cant, costo: it.costo, paq: it.paq, porPaq: it.porPaq, costoPaq: it.costoPaq });
   });
   const ordenes = Object.keys(grupos).map(function (pid) {
     const r = crearOrden({ proveedorId: pid, items: grupos[pid], obs: String(p.obs || 'Pedido desde Productos').slice(0, 200) });

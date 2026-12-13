@@ -191,6 +191,11 @@ function table(cols, rows, opts) {
   return `<div class="tw" ${opts.max ? `style="max-height:${opts.max}"` : ''}><table><thead><tr>${cols.map(c => `<th class="${c.r ? 'r' : ''}">${c.raw ? c.h : esc(c.h)}</th>`).join('')}</tr></thead><tbody>` +
     rows.map((r, i) => `<tr class="${opts.rowCls ? opts.rowCls(r) : ''}">${cols.map(c => `<td class="${c.r ? 'r' : ''} ${c.nw ? 'nowrap' : ''}">${c.f(r, i)}</td>`).join('')}</tr>`).join('') + '</tbody></table></div>';
 }
+/* "P/12": el producto se compra en paquetes de 12 unidades. Al vender, tocarlo agrega un paquete (12 unidades). */
+const unidPaq = p => { const n = Math.floor(N(p && p.UnidPaq)); return n >= 2 ? n : 0; };
+const pkTag = p => unidPaq(p) ? `<span class="pk" data-pk="${unidPaq(p)}" title="Se compra en paquetes de ${unidPaq(p)} unidades">P/${unidPaq(p)}</span>` : '';
+/* Cantidad de una línea de compra u orden; si vino por paquete se aclara cómo. */
+const cantPaq = i => qty(i.Cant) + (N(i.Paq) > 0 ? ` <span class="muted">(${N(i.Paq)} paq × ${N(i.PorPaq)})</span>` : '');
 const badge = (t, c) => `<span class="badge ${c || ''}">${esc(t)}</span>`;
 const estadoBadge = e => badge(e, e === 'Activa' || e === 'Recibida' ? 'g' : e === 'Anulada' || e === 'Cancelada' ? 'r' : 'y');
 
