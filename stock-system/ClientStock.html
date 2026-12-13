@@ -43,7 +43,7 @@ function fotoBlockHTML() {
     <button type="button" id="fh_cam">📷 Sacar foto</button><button type="button" id="fh_gal">Elegir de la galería</button>
     <button type="button" id="fh_ia" hidden>✨ Fondo blanco con IA</button><button type="button" id="fh_undo" hidden>Volver a la original</button>
     <button type="button" class="dng" id="fh_del" hidden>Quitar foto</button>
-    <input type="file" accept="image/*" capture="environment" id="fh_f1" hidden><input type="file" accept="image/*" id="fh_f2" hidden></div>
+    <input type="file" accept="image/\x2A" capture="environment" id="fh_f1" hidden><input type="file" accept="image/\x2A" id="fh_f2" hidden></div>
     <div class="hint" id="fh_msg">La foto se reduce y se guarda en tu Drive. Con el celular, "Sacar foto" abre la cámara.</div></div>`;
 }
 function fotoRefresh() {

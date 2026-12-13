@@ -250,8 +250,7 @@ function ean13() {
   return d + ((10 - sum % 10) % 10);
 }
 
-/* ===== Lector de códigos de barras (USB / Bluetooth) =====
-   El lector funciona como un teclado: escribe el código y presiona Enter. */
+/* ===== Lector de códigos de barras (USB / Bluetooth): funciona como un teclado, escribe el código y presiona Enter. ===== */
 let audioCtx = null;
 function beep(ok) {
   try {
