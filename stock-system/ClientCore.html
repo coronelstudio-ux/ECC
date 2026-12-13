@@ -80,7 +80,11 @@ const CLIENT_VERSION = '2.0.0';
 function checkInstall(b) {
   const faltan = ['ClientCore', 'ClientSales', 'ClientStock', 'ClientAdmin'].filter(f => (window.CS_FILES || []).indexOf(f) < 0);
   const msgs = [];
-  if (faltan.length) msgs.push('No se cargó correctamente: ' + faltan.join(', ') + ' (falta pegarlo completo o tiene un error).');
+  if (faltan.length) {
+    const err = (window.CS_ERRORS || []).slice(-1)[0];
+    msgs.push('No se cargó la versión nueva de: ' + faltan.join(', ') + '. ' + (err ? 'Error detectado: ' + err + '. ' : 'No hubo un error: lo más probable es que en Apps Script ese archivo siga siendo el anterior (¿se guardó con Ctrl+S?, ¿se llama exactamente igual, sin ".html" repetido?). ') +
+      'Al abrirlo, debajo de \'use strict\' debe estar la línea (window.CS_FILES = ...).push(\'' + faltan[0] + '\').');
+  }
   if (!getComputedStyle(document.documentElement).getPropertyValue('--plum').trim()) msgs.push('Styles está desactualizado.');
   if (!document.getElementById('tabbar')) msgs.push('Index está desactualizado.');
   if (!b.ia) msgs.push('Code.gs está desactualizado (versión anterior a la 2.0).');
@@ -189,7 +193,7 @@ const estadoBadge = e => badge(e, e === 'Activa' || e === 'Recibida' ? 'g' : e =
 
 /* ===== CSV ===== */
 function parseCSV(text) {
-  text = text.replace(/^﻿/, '');
+  text = text.replace(/^\uFEFF/, '');
   const first = text.split(/\r?\n/)[0] || '';
   const sep = (first.match(/;/g) || []).length > (first.match(/,/g) || []).length ? ';' : ',';
   const rows = [];
@@ -208,7 +212,7 @@ function parseCSV(text) {
 }
 function toCSV(cols, rows) {
   const cell = v => { v = v == null ? '' : String(v); return /[",;\n\r]/.test(v) ? '"' + v.replace(/"/g, '""') + '"' : v; };
-  return '﻿' + [cols].concat(rows).map(r => r.map(cell).join(',')).join('\r\n');
+  return '\uFEFF' + [cols].concat(rows).map(r => r.map(cell).join(',')).join('\r\n');
 }
 function download(name, text, type) {
   const a = document.createElement('a');

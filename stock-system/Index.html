@@ -15,6 +15,7 @@
 window.addEventListener('error', function (e) {
   var b = document.getElementById('fatal');
   if (!b || /ResizeObserver|Script error\.?$/.test(e.message || '')) return;
+  (window.CS_ERRORS = window.CS_ERRORS || []).push((e.message || 'desconocido') + (e.lineno ? ' (línea ' + e.lineno + ')' : ''));
   b.hidden = false;
   b.textContent = 'Error en la pantalla: ' + (e.message || 'desconocido') + (e.lineno ? ' (línea ' + e.lineno + ')' : '') + '. Si apareció justo después de actualizar, revisá que estén pegados todos los archivos completos y volvé a implementar.';
 });
