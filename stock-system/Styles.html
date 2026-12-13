@@ -11,6 +11,8 @@ button{font:inherit;font-weight:600;cursor:pointer;border:2px solid var(--line);
 button:hover{border-color:#cdb9c6}button.pri{background:var(--brand);border-color:var(--brand);color:var(--plum);font-weight:800}button.pri:hover{background:var(--brand-d);border-color:var(--brand-d)}
 button.dng{color:var(--bad)}button.sm{padding:.2rem .55rem;font-size:12px;border-radius:9px;border-width:1px}button:disabled{opacity:.5;cursor:not-allowed}
 input,select,textarea{font:inherit;border:2px solid var(--line);border-radius:12px;padding:.45rem .7rem;background:#fff;color:var(--ink);max-width:100%}
+input[type=checkbox],input[type=radio]{accent-color:var(--brand);width:1.05rem;height:1.05rem;padding:0;vertical-align:middle}
+main a:not(.btn){color:var(--bad);font-weight:600}
 input:focus,select:focus,textarea:focus,button:focus-visible{outline:3px solid #d8c6f7;border-color:var(--plum3)}
 input[type=number]{width:100%}
 #login{min-height:100vh;display:flex;align-items:center;justify-content:center;padding:1rem;background:var(--plum)}
@@ -108,6 +110,9 @@ input,select,textarea{font-size:16px}button{min-height:40px}button.sm{min-height
 #cartBar button{background:var(--brand);border-color:var(--brand);color:var(--plum);font-weight:800;min-height:44px;padding:.4rem 1.1rem}
 .pgrid{grid-template-columns:repeat(2,minmax(0,1fr))}.only-m{display:inline-block}
 #modal{padding:.5rem}#modal .box{padding:1rem}
+#modal .foot{position:sticky;bottom:-1rem;background:#fff;padding:.6rem 0 .2rem;margin-bottom:-.2rem;border-top:1px solid var(--line)}
+#toast{bottom:auto;top:3.7rem;width:calc(100% - 1.2rem)}
+.hide-m{display:none!important}
 }
 @media print{body>*:not(#printArea){display:none!important}#printArea{display:block!important}@page{margin:4mm}}
 </style>

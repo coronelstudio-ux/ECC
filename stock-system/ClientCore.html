@@ -111,7 +111,9 @@ function toast(msg, err) {
   const d = document.createElement('div');
   if (err) d.className = 'err';
   d.textContent = msg;
-  $('#toast').appendChild(d);
+  const box = $('#toast');
+  while (box.children.length >= 3) box.firstChild.remove();
+  box.appendChild(d);
   setTimeout(() => d.remove(), err ? 6000 : 3000);
 }
 function openModal(html, wide, onClose) {
@@ -122,6 +124,7 @@ function openModal(html, wide, onClose) {
 }
 function closeModal() {
   const m = $('#modal');
+  if (m._locked) return;
   m.classList.remove('on');
   m.innerHTML = '';
   if (m._onClose) { const f = m._onClose; m._onClose = null; f(); }
@@ -185,7 +188,7 @@ function openForm(title, fields, vals, save, opts) {
 function table(cols, rows, opts) {
   opts = opts || {};
   if (!rows.length) return `<div class="card muted center">${esc(opts.empty || 'Sin datos')}</div>`;
-  return `<div class="tw" ${opts.max ? `style="max-height:${opts.max}"` : ''}><table><thead><tr>${cols.map(c => `<th class="${c.r ? 'r' : ''}">${esc(c.h)}</th>`).join('')}</tr></thead><tbody>` +
+  return `<div class="tw" ${opts.max ? `style="max-height:${opts.max}"` : ''}><table><thead><tr>${cols.map(c => `<th class="${c.r ? 'r' : ''}">${c.raw ? c.h : esc(c.h)}</th>`).join('')}</tr></thead><tbody>` +
     rows.map((r, i) => `<tr class="${opts.rowCls ? opts.rowCls(r) : ''}">${cols.map(c => `<td class="${c.r ? 'r' : ''} ${c.nw ? 'nowrap' : ''}">${c.f(r, i)}</td>`).join('')}</tr>`).join('') + '</tbody></table></div>';
 }
 const badge = (t, c) => `<span class="badge ${c || ''}">${esc(t)}</span>`;
@@ -211,7 +214,7 @@ function parseCSV(text) {
   return rows.filter(r => r.some(v => String(v).trim() !== ''));
 }
 function toCSV(cols, rows) {
-  const cell = v => { v = v == null ? '' : String(v); return /[",;\n\r]/.test(v) ? '"' + v.replace(/"/g, '""') + '"' : v; };
+  const cell = v => { v = v == null ? '' : String(v); if (/^[=+\-@\t\r]/.test(v) && !/^-?\d+([.,]\d+)?$/.test(v)) v = "'" + v; return /[",;\n\r]/.test(v) ? '"' + v.replace(/"/g, '""') + '"' : v; };
   return '\uFEFF' + [cols].concat(rows).map(r => r.map(cell).join(',')).join('\r\n');
 }
 function download(name, text, type) {
@@ -432,7 +435,7 @@ function navClick(e) {
   $('#more').classList.remove('on');
   const v = a.dataset.v;
   if (v === '_mas') { openMore(a); e.stopPropagation(); return; }
-  if (v === '_salir') { S.token = null; showLogin(''); return; }
+  if (v === '_salir') { const t = S.token; S.token = null; if (t) google.script.run.withSuccessHandler(() => {}).withFailureHandler(() => {}).api(t, 'cerrarSesion', {}); showLogin(''); return; }
   if (v === '_op') { askOperador(); return; }
   go(v);
 }
@@ -476,6 +479,7 @@ function showLogin(msg) {
   $('#login').hidden = false;
   $('#loginErr').textContent = msg || '';
   $('#code').value = '';
+  $('#modal')._locked = false;
   closeModal();
   $('#code').focus();
 }
@@ -495,8 +499,30 @@ function askOperador() {
   $('#opForm').onsubmit = e => { e.preventDefault(); set($('#opName').value); };
   $('#opName').focus();
 }
+/* Con el código inicial (1234) no se puede usar el sistema: el comprador debe elegir el suyo antes de seguir. */
+function forzarCodigo(actual, despues) {
+  openModal(`<h2>Elegí tu código de acceso</h2><p class="muted">Estás usando el código inicial, que es público. Elegí uno propio (mínimo 6 caracteres) para proteger tus datos. Anotalo en un lugar seguro.</p>
+    <form id="fcForm"><label class="fld"><span>Código nuevo</span><input type="password" id="fc_n" autocomplete="new-password"></label>
+    <label class="fld"><span>Repetilo</span><input type="password" id="fc_r" autocomplete="new-password"></label>
+    <p class="bad" id="fc_e"></p><div class="foot"><button class="pri" id="fc_go">Guardar y entrar</button></div></form>`);
+  $('#modal')._locked = true;
+  $('#fc_n').focus();
+  $('#fcForm').onsubmit = async e => {
+    e.preventDefault();
+    const n = $('#fc_n').value.trim();
+    if (n.length < 6) { $('#fc_e').textContent = 'Usá al menos 6 caracteres.'; return; }
+    if (n !== $('#fc_r').value.trim()) { $('#fc_e').textContent = 'Los dos códigos no coinciden.'; return; }
+    $('#fc_go').disabled = true;
+    try { await call('cambiarCodigo', { actual, nuevo: n }); } catch (err) { $('#fc_e').textContent = err.message; $('#fc_go').disabled = false; return; }
+    $('#modal')._locked = false;
+    S.cfg.CodigoDefault = 'NO';
+    closeModal(); toast('Código guardado. Usalo la próxima vez que entres.');
+    if (despues) despues();
+  };
+}
 $('#loginForm').addEventListener('submit', e => {
   e.preventDefault();
+  const typed = $('#code').value;
   const btn = $('#loginBtn');
   btn.disabled = true;
   bar(true);
@@ -509,11 +535,10 @@ $('#loginForm').addEventListener('submit', e => {
       $('#login').hidden = true; $('#app').hidden = false;
       try { S.held = JSON.parse(store.get('held') || '[]'); } catch (err) { S.held = []; }
       go(S.view || 'ventas');
-      askOperador();
       startAutoRefresh();
-      if (r.codigoPorDefecto) toast('Estás usando el código inicial. Cambialo en Configuración.', true);
+      if (r.codigoPorDefecto) forzarCodigo(typed, askOperador); else askOperador();
     })
     .withFailureHandler(err => { bar(false); btn.disabled = false; $('#loginErr').textContent = err.message; })
-    .login($('#code').value);
+    .login(typed);
 });
 </script>

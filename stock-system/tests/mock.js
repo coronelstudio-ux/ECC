@@ -31,14 +31,16 @@ function makeSheet(name) {
   return sh;
 }
 
-function makeContext() {
+function makeContext(opts) {
+  opts = opts || {};
+  let creada = !opts.sinHoja;
   const sheets = { 'Hoja 1': makeSheet('Hoja 1') };
   const ss = {
     getSheetByName: n => sheets[n] || null,
     insertSheet: n => (sheets[n] = makeSheet(n)),
     getSheets: () => Object.keys(sheets).map(k => sheets[k]),
     deleteSheet: s => { delete sheets[s.name]; },
-    getId: () => 'x', getName: () => 'Control de Stock'
+    getId: () => 'x', getName: () => 'Control de Stock', getUrl: () => 'https://docs.google.com/spreadsheets/d/x'
   };
   const cacheStore = {};
   const propStore = {};
@@ -52,7 +54,7 @@ function makeContext() {
   };
   const ctx = {
     console,
-    SpreadsheetApp: { openById: () => ss, getActiveSpreadsheet: () => ss },
+    SpreadsheetApp: { openById: () => ss, getActiveSpreadsheet: () => (creada ? ss : null), create: () => { creada = true; return ss; } },
     PropertiesService: { getScriptProperties: () => ({ getProperty: k => (k in propStore ? propStore[k] : null), setProperty: (k, v) => { propStore[k] = String(v); }, deleteProperty: k => { delete propStore[k]; } }) },
     UrlFetchApp: { fetch: (url, opts) => { const r = ctx.__fetch ? ctx.__fetch(url, opts) : { code: 599, body: 'sin red' }; return { getResponseCode: () => r.code, getContentText: () => r.body }; } },
     DriveApp: driveMock,

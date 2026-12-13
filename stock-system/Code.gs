@@ -4,8 +4,11 @@
  * Montos en Guaraníes (enteros) con IVA incluido en los precios.
  */
 
-// ID de la hoja "Control de Stock" (si el script está dentro de la hoja se puede dejar así).
-const SPREADSHEET_ID = '14RcgTE0kaZmiArB-vfTlIAfTMpUEIoIa6bbC8WM-L2k';
+// ===== AJUSTES DEL COMPRADOR (lo único que puede necesitar cambiar al instalarlo en otra cuenta) =====
+// SPREADSHEET_ID: dejalo vacío ('') si el script se creó desde la hoja (Extensiones → Apps Script).
+// Si el script es independiente, ejecutá setup() una vez: crea la hoja y la recuerda sola.
+const SPREADSHEET_ID = '';
+// Huso horario del negocio (lista: https://en.wikipedia.org/wiki/List_of_tz_database_time_zones). Debe ser el mismo que en appsscript.json.
 const TZ = 'America/Asuncion';
 const SESSION_SECONDS = 6 * 60 * 60;
 const CASH = 'Efectivo';
@@ -79,6 +82,7 @@ function getSS() {
   if (!_ss) {
     const id = SPREADSHEET_ID || PropertiesService.getScriptProperties().getProperty('SSID');
     _ss = id ? SpreadsheetApp.openById(id) : SpreadsheetApp.getActiveSpreadsheet();
+    if (!_ss) throw new Error('No se encontró la hoja de cálculo. Ejecutá setup() una vez desde el editor (crea la hoja sola) o creá el script desde la hoja: Extensiones → Apps Script.');
   }
   return _ss;
 }
@@ -193,7 +197,14 @@ function nextSeq(name) {
 
 function setup() {
   resetRun();
-  const ss = getSS();
+  _ss = null;
+  let ss = null;
+  try { ss = getSS(); } catch (e) { ss = null; }
+  if (!ss) { // script independiente: se crea la hoja en el Drive de quien instala y se guarda su ID
+    ss = SpreadsheetApp.create('Control de Stock');
+    PropertiesService.getScriptProperties().setProperty('SSID', ss.getId());
+    _ss = ss;
+  }
   Object.keys(SCHEMA).forEach(function (t) {
     let s = ss.getSheetByName(t);
     if (!s) s = ss.insertSheet(t);
@@ -224,7 +235,7 @@ function setup() {
   if (!readAll('ListasPrecios').length) {
     appendObjs('ListasPrecios', [{ Nombre: 'Minorista', Porcentaje: 0 }, { Nombre: 'Mayorista', Porcentaje: -15 }]);
   }
-  return 'Listo. Código de acceso inicial: 1234 (cambialo desde Configuración).';
+  return 'Listo. Hoja: ' + ss.getUrl() + ' · Código de acceso inicial: 1234 (la app te pedirá cambiarlo al entrar).';
 }
 
 function onOpen() {
@@ -249,7 +260,8 @@ function hashCode(code, salt) {
 function cambiarCodigoDesdeEditor(nuevo) { guardarCodigo(nuevo); return 'Código actualizado'; }
 function guardarCodigo(nuevo) {
   nuevo = String(nuevo || '').trim();
-  if (nuevo.length < 4) throw new Error('El código debe tener al menos 4 caracteres.');
+  if (nuevo.length < 6) throw new Error('El código debe tener al menos 6 caracteres.');
+  if (/^(.)\1+$/.test(nuevo) || ['123456', '1234567', '12345678', 'abcdef', 'qwerty', 'password', 'contraseña'].indexOf(nuevo.toLowerCase()) >= 0) throw new Error('Ese código es demasiado fácil de adivinar. Elegí otro.');
   const salt = Utilities.getUuid();
   setCfg('Salt', salt);
   setCfg('CodigoHash', hashCode(nuevo, salt));
@@ -260,14 +272,17 @@ function login(code) {
   resetRun();
   const cache = CacheService.getScriptCache();
   const fails = num(cache.get('fails'));
-  if (fails >= 5) return { ok: false, error: 'Demasiados intentos. Esperá 5 minutos.' };
+  if (cache.get('lock')) return { ok: false, error: 'Demasiados intentos. Esperá unos minutos e intentá de nuevo.' };
   const cfg = cfgMap();
   if (!cfg.CodigoHash) return { ok: false, error: 'Falta ejecutar setup() en la hoja.' };
-  if (hashCode(String(code || '').trim(), cfg.Salt) !== cfg.CodigoHash) {
-    cache.put('fails', String(fails + 1), 300);
-    return { ok: false, error: 'Código incorrecto.' };
+  if (hashCode(String(code || '').trim().slice(0, 200), cfg.Salt) !== cfg.CodigoHash) {
+    // Bloqueo progresivo: cada 5 fallos seguidos espera más (5, 10, 15… hasta 60 minutos). Frena los intentos automáticos.
+    const n = fails + 1;
+    cache.put('fails', String(n), 21600);
+    if (n % 5 === 0) cache.put('lock', '1', Math.min(60, (n / 5) * 5) * 60);
+    return { ok: false, error: n % 5 === 0 ? 'Demasiados intentos. Esperá unos minutos e intentá de nuevo.' : 'Código incorrecto.' };
   }
-  cache.remove('fails');
+  cache.remove('fails'); cache.remove('lock');
   const token = Utilities.getUuid();
   cache.put('tok_' + token, '1', SESSION_SECONDS);
   return { ok: true, token: token, codigoPorDefecto: cfg.CodigoDefault === 'SI' };
@@ -282,7 +297,7 @@ function doGet() {
   return HtmlService.createTemplateFromFile('Index').evaluate()
     .setTitle('Control de Stock')
     .addMetaTag('viewport', 'width=device-width, initial-scale=1')
-    .setXFrameOptionsMode(HtmlService.XFrameOptionsMode.ALLOWALL);
+    .setXFrameOptionsMode(HtmlService.XFrameOptionsMode.DEFAULT);
 }
 function include(name) { return HtmlService.createHtmlOutputFromFile(name).getContent(); }
 
@@ -301,7 +316,7 @@ function actions_() {
     ajustar: [ajustar, true], conteoLote: [conteoLote, true], transformar: [transformar, true],
     corregirStock: [corregirStock, true], ajustarPrecios: [ajustarPrecios, true],
     guardarConfig: [guardarConfig, true], cambiarCodigo: [cambiarCodigo, true],
-    respaldar: [respaldar, true], respaldoDiario: [respaldoDiario, false]
+    respaldar: [respaldar, true], respaldoDiario: [respaldoDiario, false], pedidoCompra: [pedidoCompra, true], cerrarSesion: [cerrarSesion, false]
   };
 }
 
@@ -331,6 +346,12 @@ function api(token, action, p) {
   } finally {
     if (lock) lock.releaseLock();
   }
+}
+
+function cerrarSesion() {
+  const cache = CacheService.getScriptCache();
+  cache.remove('tok_' + _token); cache.remove('op_' + _token);
+  return { ok: true };
 }
 
 /** Guarda quién está operando en esta sesión (queda registrado en ventas, ajustes y movimientos). */
@@ -730,6 +751,7 @@ function crearOrden(p) {
     const cant = r3(num(it.cant));
     if (cant <= 0) throw new Error('Cantidad inválida para ' + prod.Nombre);
     const costo = it.costo !== undefined && it.costo !== '' ? round0(num(it.costo)) : num(prod.Costo);
+    if (costo < 0) throw new Error('Costo inválido para ' + prod.Nombre);
     const sub = round0(cant * costo);
     total += sub;
     return { prod: prod, cant: cant, costo: costo, sub: sub };
@@ -864,6 +886,7 @@ function validar(t, o, rows, ex) {
     if (!String(o.Nombre).trim()) throw new Error('El nombre es obligatorio.');
     if ([0, 5, 10].indexOf(num(o.IVA)) < 0) throw new Error('IVA debe ser 0, 5 o 10.');
     if (num(o.Precio) < 0 || num(o.Costo) < 0 || num(o.StockMin) < 0) throw new Error('Precio, costo y stock mínimo no pueden ser negativos.');
+    if (num(o.Precio) > 1e11 || num(o.Costo) > 1e11 || num(o.StockMin) > 1e9) throw new Error('Alguno de los valores es demasiado grande.');
     if (o.CodigoBarras) {
       const dup = rows.find(function (r) { return r.Codigo !== o.Codigo && (r.CodigoBarras === o.CodigoBarras || r.Codigo === o.CodigoBarras); });
       if (dup) throw new Error('El código de barras ya lo usa "' + dup.Nombre + '".');
@@ -909,12 +932,12 @@ function upsertMany(t, list) {
       const ex = rows.find(same);
       const o = {};
       COLS[t].forEach(function (c, j) {
-        if (d[c] !== undefined && d[c] !== null) o[c] = TEXT[t][j] ? String(d[c]).trim() : d[c];
+        if (d[c] !== undefined && d[c] !== null) o[c] = TEXT[t][j] ? String(d[c]).trim().slice(0, c === 'Insumos' ? 20000 : 500) : num(d[c]);
         else if (ex) o[c] = ex[c];
         else if (GLOBAL_DEFAULTS[c] !== undefined) o[c] = GLOBAL_DEFAULTS[c];
         else o[c] = TEXT[t][j] ? '' : 0;
       });
-      if (t === 'Productos') o.Stock = ex ? ex.Stock : 0;
+      if (t === 'Productos') { o.Stock = ex ? ex.Stock : 0; o.Foto = ex ? ex.Foto : ''; } // el stock y la foto solo cambian por sus propias operaciones
       if (t === 'Clientes' && ex && ex.ID === 'CLI-0000') o.Nombre = ex.Nombre;
       if (['Productos', 'Clientes', 'Proveedores', 'Promociones', 'Recetas'].indexOf(t) >= 0 && !ex && !o[keys[0]]) throw new Error('Falta la clave');
       validar(t, o, rows.concat(nuevos), ex);
@@ -974,6 +997,7 @@ function eliminar(p) {
 function importar(p) {
   if (['Productos', 'Clientes', 'Proveedores'].indexOf(p.tabla) < 0) throw new Error('Solo se importan Productos, Clientes y Proveedores.');
   if (!p.filas || !p.filas.length) throw new Error('El archivo no tiene filas.');
+  if (p.filas.length > 3000) throw new Error('El archivo tiene más de 3000 filas: dividilo en partes para importarlo.');
   const existentes = readAll(p.tabla);
   const lista = p.filas.map(function (f) {
     f = Object.assign({}, f);
@@ -1163,6 +1187,39 @@ function ordenesSugeridas(p) {
     return crearOrden({ proveedorId: pid, items: grupos[pid], obs: 'Reposición sugerida' }).orden.ID;
   });
   return { creadas: creadas, sinProveedor: sinProveedor };
+}
+
+/**
+ * Pedido de compra armado desde la lista de productos: alternativa a cargar la orden a mano.
+ * items: [{codigo, cant, costo?, proveedorId?}]. Si un producto no trae proveedor se usa el habitual
+ * y, si tampoco lo tiene, "proveedorId" general. Crea una orden por proveedor.
+ */
+function pedidoCompra(p) {
+  const items = p.items || [];
+  if (!items.length) throw new Error('No hay productos en el pedido.');
+  if (items.length > 300) throw new Error('El pedido tiene demasiados productos (máximo 300).');
+  const prods = {};
+  readAll('Productos').forEach(function (x) { prods[x.Codigo] = x; });
+  const provs = {};
+  readAll('Proveedores').forEach(function (x) { provs[x.ID] = x; });
+  const grupos = {};
+  const vistos = {};
+  items.forEach(function (it) {
+    const prod = prods[it.codigo];
+    if (!prod) throw new Error('Producto inexistente: ' + it.codigo);
+    if (vistos[prod.Codigo]) throw new Error('El producto "' + prod.Nombre + '" está repetido en el pedido.');
+    vistos[prod.Codigo] = 1;
+    if (num(it.cant) <= 0) throw new Error('Cantidad inválida para ' + prod.Nombre);
+    const pid = String(it.proveedorId || prod.ProveedorID || p.proveedorId || '');
+    if (!pid || !provs[pid]) throw new Error('Elegí un proveedor para "' + prod.Nombre + '".');
+    if (provs[pid].Activo === 'NO') throw new Error('El proveedor "' + provs[pid].Nombre + '" está dado de baja.');
+    (grupos[pid] = grupos[pid] || []).push({ codigo: prod.Codigo, cant: it.cant, costo: it.costo });
+  });
+  const ordenes = Object.keys(grupos).map(function (pid) {
+    const r = crearOrden({ proveedorId: pid, items: grupos[pid], obs: String(p.obs || 'Pedido desde Productos').slice(0, 200) });
+    return { id: r.orden.ID, proveedor: r.orden.Proveedor, total: r.orden.Total, lineas: r.items.length };
+  });
+  return { ordenes: ordenes };
 }
 
 /** Ventas del rango; con "q" busca por ticket, cliente, RUC, operador, observación o producto. */

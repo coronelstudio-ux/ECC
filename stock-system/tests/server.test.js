@@ -41,7 +41,9 @@ test('login: bloqueo tras 5 intentos fallidos', () => {
 
 test('cambiar código de acceso', () => {
   fail('cambiarCodigo', { actual: 'zzzz', nuevo: 'abcd' }, /no coincide/);
-  fail('cambiarCodigo', { actual: '1234', nuevo: '12' }, /al menos 4/);
+  fail('cambiarCodigo', { actual: '1234', nuevo: '12' }, /al menos 6/);
+  fail('cambiarCodigo', { actual: '1234', nuevo: '123456' }, /fácil de adivinar/);
+  fail('cambiarCodigo', { actual: '1234', nuevo: 'aaaaaaa' }, /fácil de adivinar/);
   ok('cambiarCodigo', { actual: '1234', nuevo: 'bazar2026' });
   assert.ok(ctx.login('bazar2026').ok);
   assert.strictEqual(ctx.login('1234').ok, false);
@@ -537,6 +539,61 @@ test('verificarInstalacion: detecta archivos incompletos, distintos o faltantes'
   assert.match(r2, /ClientStock: tiene 200 líneas/);
   assert.match(r2, /FALTA el archivo "Styles"/);
   ctx.__html = null;
+});
+
+test('pedido de compra desde productos: una orden por proveedor, validaciones y costo editable', () => {
+  ok('guardar', { tabla: 'Proveedores', data: { Nombre: 'Distribuidora Norte' } });
+  const provs = ok('bootstrap').proveedores;
+  const a = provs[0].ID, b = provs.find(x => x.Nombre === 'Distribuidora Norte').ID;
+  ok('guardar', { tabla: 'Productos', data: { Codigo: 'PED1', Nombre: 'Vela aromática', Costo: 8000, Precio: 15000, ProveedorID: a, StockMin: 3 } });
+  ok('guardar', { tabla: 'Productos', data: { Codigo: 'PED2', Nombre: 'Posavasos', Costo: 3000, Precio: 6000, ProveedorID: '' } });
+  const antes = ok('listar', { tabla: 'Ordenes' }).length;
+  fail('pedidoCompra', { items: [] }, /No hay productos/);
+  fail('pedidoCompra', { items: [{ codigo: 'NOEXISTE', cant: 1 }] }, /inexistente/);
+  fail('pedidoCompra', { items: [{ codigo: 'PED1', cant: 0 }] }, /Cantidad inválida/);
+  fail('pedidoCompra', { items: [{ codigo: 'PED2', cant: 2 }] }, /Elegí un proveedor/);
+  fail('pedidoCompra', { items: [{ codigo: 'PED1', cant: 1 }, { codigo: 'PED1', cant: 2 }] }, /repetido/);
+  fail('pedidoCompra', { items: [{ codigo: 'PED1', cant: 1, costo: -5 }] }, /Costo inválido/);
+  assert.strictEqual(ok('listar', { tabla: 'Ordenes' }).length, antes, 'si algo falla no se crea ninguna orden');
+  const r = ok('pedidoCompra', { items: [{ codigo: 'PED1', cant: 6, costo: 7500 }, { codigo: 'PED2', cant: 4, proveedorId: b }] });
+  assert.strictEqual(r.ordenes.length, 2, 'una orden por proveedor');
+  const o1 = r.ordenes.find(o => o.proveedor !== 'Distribuidora Norte');
+  assert.strictEqual(o1.total, 45000, 'usa el costo editado');
+  const det = ok('detalle', { tipo: 'orden', id: r.ordenes.find(o => o.proveedor === 'Distribuidora Norte').id });
+  assert.strictEqual(det.items[0].Costo, 3000, 'sin costo usa el del producto');
+  const rec = ok('recibirOrden', { id: o1.id });
+  assert.strictEqual(prod('PED1').Stock, 6, 'la orden se recibe como cualquier otra');
+  assert.ok(rec.estado === 'Recibida');
+  const r2 = ok('pedidoCompra', { proveedorId: b, items: [{ codigo: 'PED2', cant: 1 }] });
+  assert.strictEqual(r2.ordenes.length, 1, 'el proveedor general cubre a los que no tienen uno');
+});
+
+test('acceso: el bloqueo por intentos crece y se limpia con el código correcto', () => {
+  const c = makeContext(); c.setup();
+  for (let i = 0; i < 4; i++) assert.match(c.login('x').error, /incorrecto/);
+  assert.match(c.login('x').error, /Demasiados/);
+  assert.match(c.login('1234').error, /Demasiados/, 'bloqueado aunque el código sea correcto');
+  const c2 = makeContext(); c2.setup();
+  for (let i = 0; i < 3; i++) c2.login('x');
+  assert.ok(c2.login('1234').ok, 'con menos de 5 fallos entra');
+  assert.ok(c2.login('1234').ok && !/Demasiados/.test(String(c2.login('mal').error)), 'el contador se reinició');
+});
+
+test('cerrar sesión invalida el token', () => {
+  const l = ctx.login('bazar2026');
+  assert.ok(ctx.api(l.token, 'bootstrap', {}).ok);
+  assert.ok(ctx.api(l.token, 'cerrarSesion', {}).ok);
+  assert.strictEqual(ctx.api(l.token, 'bootstrap', {}).error, 'SESION');
+});
+
+test('portabilidad: sin ID de hoja ajeno y setup crea la hoja si el script es independiente', () => {
+  const src = require('fs').readFileSync(require('path').join(__dirname, '..', 'Code.gs'), 'utf8');
+  assert.ok(/const SPREADSHEET_ID = '';/.test(src), 'SPREADSHEET_ID debe venir vacío');
+  assert.ok(!/[0-9A-Za-z_]{40,}/.test(src.split('\n').filter(l => !/data:image|base64|BRIA/.test(l)).join('\n')), 'no debe haber IDs largos pegados en el código');
+  const c = makeContext({ sinHoja: true });
+  const msg = c.setup();
+  assert.match(msg, /Hoja: https/);
+  assert.ok(c.login('1234').ok, 'funciona sobre la hoja recién creada');
 });
 
 test('Manifest.gs está al día con los archivos HTML', () => {

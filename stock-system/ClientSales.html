@@ -16,8 +16,7 @@ VIEWS.panel = async main => {
     ${kpi('Ventas del mes', money(d.mes.total), d.mes.tickets + ' tickets')}
     ${kpi('Ganancia del mes', money(d.mes.margen), 'margen bruto', 'okc')}
     ${kpi('Stock bajo', d.stockBajo, d.stockBajo ? 'ver reposición' : 'todo en orden', d.stockBajo ? 'bad' : 'okc', "S.tab.inv='repo';go('inventario')")}
-    ${kpi('Inventario a costo', money(d.valorCosto), d.productos + ' productos')}
-    ${kpi('Inventario a precio', money(d.valorVenta), 'valor de venta')}
+    ${kpi('Inventario a costo', money(d.valorCosto), d.productos + ' productos · a precio de venta ' + money(d.valorVenta))}
   </div>
   <div class="grid g2" style="margin-top:.9rem">
     <div class="card"><h3>Ventas, últimos 14 días</h3>
@@ -192,9 +191,9 @@ function ventaNueva(box) {
   S.scanSel = '#q';
   const cats = typeof categorias === 'function' ? categorias() : [];
   box.innerHTML = `<div class="sale"><div class="catalog">
-    <div class="card"><div class="row"><div class="search grow"><input id="q" placeholder="Pasá el lector o escribí código / nombre y Enter" autocomplete="off"><div class="sug" id="sug" hidden></div></div>
+    <div class="card"><div class="row"><div class="search grow"><input id="q" placeholder="Escaneá o buscá un producto" autocomplete="off"><div class="sug" id="sug" hidden></div></div>
       <button type="button" id="vista" title="Cambiar entre fotos y lista">${store.get('vista') === 'lista' ? '▦ Fotos' : '☰ Lista'}</button></div>
-      <p class="muted" style="margin:.5rem 0 0;font-size:12px"><span class="kbd">F2</span> buscar · <span class="kbd">F4</span> poner en espera · <span class="kbd">F9</span> cobrar · <span class="kbd">3*código</span> agrega 3 unidades</p></div>
+      <p class="muted hide-m" style="margin:.5rem 0 0;font-size:12px"><span class="kbd">F2</span> buscar · <span class="kbd">F4</span> poner en espera · <span class="kbd">F9</span> cobrar · <span class="kbd">3*código</span> agrega 3 unidades</p></div>
     <div class="pills" id="pills"><button type="button" data-cat="" class="${S.catSel ? '' : 'on'}">Todo</button>${cats.map(c => `<button type="button" data-cat="${esc(c)}" class="${S.catSel === c ? 'on' : ''}">${esc(c)}</button>`).join('')}</div>
     <div id="pgrid" class="pgrid"></div><p class="muted" id="pcount"></p></div>
     <aside class="cartp" id="cartp"><div class="hd"><h3>Venta actual</h3><span class="row"><button id="hold" title="F4">⏸ En espera</button><button id="clear">Limpiar</button><button type="button" class="only-m" id="cartClose">Seguir vendiendo</button></span></div>

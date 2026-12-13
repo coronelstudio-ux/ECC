@@ -72,13 +72,24 @@ const STUB = `
     await page.fill('#code', '1234'); await page.click('#loginBtn');
     await page.waitForSelector('#app:not([hidden])');
     assert.ok(await page.isHidden('#fatal'), 'no debe haber aviso de instalación incompleta');
+    await page.waitForSelector('#fcForm');
+    await page.keyboard.press('Escape'); await page.mouse.click(5, 5);
+    assert.ok(await page.isVisible('#fcForm'), 'el cambio del código inicial no se puede saltear');
+    await page.fill('#fc_n', 'corto'); await page.fill('#fc_r', 'corto'); await page.click('#fc_go');
+    await page.waitForSelector('#fc_e:has-text("al menos 6")');
+    await page.fill('#fc_n', 'inicio2026'); await page.fill('#fc_r', 'otro-distinto'); await page.click('#fc_go');
+    await page.waitForSelector('#fc_e:has-text("no coinciden")');
+    await page.fill('#fc_r', 'inicio2026'); await page.click('#fc_go');
+    await page.waitForSelector('#opName');
+    CODE = 'inicio2026';
+    assert.ok(!ctx.login('1234').ok, 'el código inicial dejó de servir');
     await page.evaluate(() => { S.token = null; showLogin(''); });
   });
 
   await step('login, operador y sin cámara', async () => {
     await page.fill('#code', '0000'); await page.click('#loginBtn');
     await page.waitForSelector('#loginErr:has-text("incorrecto")');
-    await page.fill('#code', '1234'); await page.click('#loginBtn');
+    await page.fill('#code', 'inicio2026'); await page.click('#loginBtn');
     await page.waitForSelector('#app:not([hidden])');
     await page.waitForSelector('#opName');
     await page.fill('#opName', 'María'); await page.click('#opForm button');
@@ -414,10 +425,10 @@ const STUB = `
     assert.match(await page.textContent('#modal .tk'), /Atendió: Pedro/);
     await page.click('#modal button:has-text("Cerrar")');
     await nav('Configuración');
-    await page.fill('#cc_a', '1234'); await page.fill('#cc_n', 'bazar99'); await page.fill('#cc_r', 'bazar99');
+    await page.fill('#cc_a', 'inicio2026'); await page.fill('#cc_n', 'bazar2099'); await page.fill('#cc_r', 'bazar2099');
     await page.click('#cc button.pri');
     await page.waitForSelector('#toast:has-text("Código actualizado")');
-    CODE = 'bazar99';
+    CODE = 'bazar2099';
     assert.ok(ctx.login(CODE).ok);
   });
 
@@ -509,6 +520,78 @@ const STUB = `
     assert.match(await page.textContent('#ia_est'), /IA activa/);
     data('guardarIA', { activo: '', proveedores: { gemini: { borrar: true }, anthropic: { borrar: true } } });
     ctx.__fetch = null;
+    await page.evaluate(() => load());
+  });
+
+  await step('productos: filtro bajo el mínimo y pedido de compra por proveedor', async () => {
+    const prov = data('bootstrap').proveedores[0].ID;
+    data('guardar', { tabla: 'Productos', data: { Codigo: 'PEDX1', Nombre: 'Jarrón bajo mínimo', Costo: 10000, Precio: 20000, ProveedorID: prov, StockMin: 5 } });
+    data('guardar', { tabla: 'Productos', data: { Codigo: 'PEDX2', Nombre: 'Florero sin proveedor', Costo: 4000, Precio: 9000, StockMin: 2 } });
+    await page.evaluate(() => { S.tab.prodSel && S.tab.prodSel.clear(); return load(); });
+    await nav('Productos');
+    await page.click('#p_oc');
+    await page.waitForSelector('#toast:has-text("Marcá primero")');
+    await page.check('#p_low');
+    await page.waitForSelector('#pl a#p_selLow');
+    const filas = await page.locator('#pl tbody tr').count();
+    assert.ok(filas >= 2 && await page.locator('#pl tbody tr:has-text("Jarrón bajo mínimo")').count() === 1, 'el filtro muestra los productos bajo el mínimo');
+    assert.strictEqual(await page.locator('#pl tbody tr:has-text("Taza de cerámica")').count(), 0, 'y oculta los que están bien de stock');
+    await shot('20-productos-bajo-minimo');
+    await page.click('#pl a#p_selLow');
+    await page.waitForSelector('#p_ocn:has-text("(")');
+    await page.click('#p_oc');
+    await page.waitForSelector('#po_go');
+    await shot('21-pedido-compra');
+    await page.click('#po_go');
+    await page.waitForSelector('#toast:has-text("Elegí el proveedor")');
+    const sinProv = await page.locator('#modal tbody tr:has-text("Florero") [data-pv]');
+    await sinProv.selectOption({ index: 1 });
+    await page.fill('#modal tr:has-text("Jarrón") [data-q]', '12');
+    await page.fill('#modal tr:has-text("Jarrón") [data-c]', '9000');
+    await page.waitForSelector('#po_tot:has-text("Total estimado")');
+    const antes = data('listar', { tabla: 'Ordenes' }).length;
+    await page.click('#po_go');
+    await page.waitForSelector('#modal h2:has-text("Pedido creado")');
+    assert.strictEqual(data('listar', { tabla: 'Ordenes' }).length - antes, 1, 'ambos productos tienen el mismo proveedor: una sola orden');
+    const oc = data('listar', { tabla: 'Ordenes' })[0];
+    const det = data('detalle', { tipo: 'orden', id: oc.ID });
+    assert.strictEqual(det.items.find(i => i.Codigo === 'PEDX1').Cant, 12);
+    assert.strictEqual(det.items.find(i => i.Codigo === 'PEDX1').Costo, 9000, 'usa el costo editado en pantalla');
+    await page.click('#modal button:has-text("Copiar texto")');
+    await page.waitForTimeout(150);
+    await page.click('#modal button:has-text("Ver órdenes")');
+    await page.waitForSelector('#main :text("' + oc.ID + '")');
+  });
+
+  await step('seguridad: textos hostiles en productos, clientes y proveedores no ejecutan código en ninguna pantalla', async () => {
+    const mal = '<img src=x onerror="window.__xss=1">';
+    const mal2 = '"><svg onload=window.__xss=2>';
+    const mal3 = "');window.__xss=3;//";
+    data('guardar', { tabla: 'Proveedores', data: { Nombre: mal2 + ' prov', Contacto: mal } });
+    data('guardar', { tabla: 'Clientes', data: { Nombre: mal + ' cli', Direccion: mal2, RUC: mal3 } });
+    data('guardar', { tabla: 'Productos', data: { Codigo: 'XSS1', Nombre: mal + mal2, Categoria: mal3, Costo: 1000, Precio: 2000, StockMin: 1, StockInicial: 5 } });
+    data('venta', { items: [{ codigo: 'XSS1', cant: 1 }], pagos: [{ metodo: 'Efectivo', monto: 5000 }], obs: mal });
+    await page.evaluate(() => { window.__xss = 0; return load(); });
+    const vistas = ['ventas', 'compras', 'inventario', 'productos', 'clientes', 'reportes', 'proveedores', 'promos', 'datos', 'config', 'panel'];
+    for (const v of vistas) {
+      await page.evaluate(x => go(x), v);
+      await page.waitForTimeout(150);
+      for (const tab of await page.locator('#main [data-tab]').evaluateAll(els => els.map(e => e.dataset.tab))) {
+        await page.click(`#main [data-tab="${tab}"]`).catch(() => {});
+        await page.waitForTimeout(120);
+      }
+    }
+    await page.evaluate(() => go('productos'));
+    await page.uncheck('#p_low');
+    await page.fill('#p_q', 'XSS1');
+    await page.click('#pl button:has-text("Editar")');
+    await page.waitForSelector('#gform');
+    await page.evaluate(() => closeModal());
+    await page.evaluate(() => { S.tab.ventas = 'nueva'; go('ventas'); });
+    await page.waitForSelector('#pgrid');
+    assert.strictEqual(await page.evaluate(() => window.__xss), 0, 'ningún texto hostil ejecutó código');
+    assert.strictEqual(await page.locator('#main img[src="x"]').count(), 0, 'no se inyectaron etiquetas');
+    data('eliminar', { tabla: 'Productos', key: { Codigo: 'XSS1' }, activo: 'NO' });
     await page.evaluate(() => load());
   });
 

@@ -1,6 +1,6 @@
 # Control de Stock — Bazar y Regalos
 
-Sistema de ventas, compras e inventario que usa tu hoja de Google **"Control de Stock"** como base de datos y
+Sistema de ventas, compras e inventario que usa una hoja de Google (**"Control de Stock"**, en tu propio Drive) como base de datos y
 Google Apps Script como servidor. Se abre desde el navegador (PC o celular) y se protege con un código de acceso.
 Montos en guaraníes con IVA incluido (10 %, 5 % y exento).
 
@@ -22,22 +22,51 @@ Montos en guaraníes con IVA incluido (10 %, 5 % y exento).
 | Mejora de fotos con IA (opcional) | Ventana en *Configuración → Fotos e inteligencia artificial*: versión del sistema, claves de API (Gemini u OpenAI), modelo e instrucción. Deja el fondo blanco; tope de 30 fotos por día |
 | Datos | Exportar/importar CSV, respaldo en Drive (manual y diario automático) |
 
-## Instalación (una sola vez, unos 5 minutos)
+## Instalación en una cuenta nueva (una sola vez, unos 10 minutos)
 
-1. Abrí la hoja **Control de Stock** → menú **Extensiones → Apps Script**.
-2. Creá estos archivos con **exactamente** estos nombres y pegá el contenido de cada uno:
-   - Script: `Code.gs` y `Manifest.gs` (este último se genera con `node stock-system/tools/gen-manifest.js` y sirve para verificar la instalación)
+El código no trae ninguna hoja ni dato de nadie: al instalarlo crea (o usa) **la hoja del Drive de quien lo instala**. Sirve igual para entregarlo a un comprador.
+
+**1. Crear la hoja y el script** (elegí una de las dos formas):
+- *Recomendada*: en Google Drive creá una hoja de cálculo nueva (por ejemplo "Control de Stock") → **Extensiones → Apps Script**. El script queda atado a esa hoja y no hay que configurar nada más.
+- *Alternativa*: entrá a script.google.com → **Nuevo proyecto**. En ese caso `setup()` crea la hoja "Control de Stock" en tu Drive y la recuerda sola.
+
+**2. Pegar los archivos** con **exactamente** estos nombres (en Apps Script: **+ → HTML**, y el nombre se escribe sin `.html`):
+   - Script: `Code.gs` y `Manifest.gs`
    - HTML: `Index`, `Styles`, `ClientCore`, `ClientSales`, `ClientStock`, `ClientAdmin`
-     (en Apps Script se crean con **+ → HTML** y el nombre se escribe sin `.html`).
-3. En **Configuración del proyecto** activá "Mostrar el archivo de manifiesto appsscript.json" y reemplazá su contenido por el de `appsscript.json`.
-4. En el editor elegí la función `setup` y presioná **Ejecutar**. Aceptá los permisos. Esto crea todas las pestañas, el cliente
-   "Cliente ocasional" y las listas Minorista/Mayorista. **El código de acceso inicial es `1234`.**
-5. **Implementar → Nueva implementación → Aplicación web**, ejecutar como **tu usuario**, acceso **cualquier usuario con cuenta de Google**
-   (o "Solo yo" si usás una sola cuenta). Copiá la URL y guardala como favorito o "agregar a pantalla de inicio" en el celular.
-6. Entrá con `1234`, andá a **Configuración → Código de acceso** y cambialo.
-7. Opcional: **Datos y respaldo → Activar respaldo diario**.
+   - En **Configuración del proyecto** activá "Mostrar el archivo de manifiesto appsscript.json" y reemplazá su contenido por el de `appsscript.json`.
+   - Si el negocio no está en Paraguay, cambiá el huso horario en dos lugares: `const TZ` (arriba de `Code.gs`) y `"timeZone"` en `appsscript.json`.
 
-Si cambiás el código del script, volvé a implementar con **Gestionar implementaciones → Editar → Nueva versión**.
+**3. Preparar la hoja**: elegí la función `setup` y presioná **Ejecutar** (aceptá los permisos de Google: hojas, Drive y servicios externos). Crea todas las pestañas, el "Cliente ocasional" y las listas Minorista/Mayorista. El código inicial es `1234`, pero **la app no deja usar el sistema hasta que se elija uno propio** (mínimo 6 caracteres).
+
+**4. Verificar**: ejecutá `verificarInstalacion`; debe decir "Instalación correcta".
+
+**5. Publicar**: **Implementar → Nueva implementación → Aplicación web**, ejecutar como **tu usuario**, acceso **cualquier usuario** (el acceso real lo protege el código). Copiá la URL; en el celular, "Agregar a pantalla de inicio".
+
+**6. Opcional**: *Datos y respaldo → Activar respaldo diario*; en *Configuración*, cargar el nombre del negocio, RUC, medios de pago y operadores.
+
+Si después editás el código, volvé a implementar con **Gestionar implementaciones → Editar → Nueva versión** (si no, sigue sirviendo la versión anterior).
+
+### Lista de control para entregar a un comprador
+- [ ] Los 9 archivos pegados y `verificarInstalacion` en verde.
+- [ ] `SPREADSHEET_ID` vacío (`''`) y sin claves de API ni datos propios en las propiedades del script.
+- [ ] Hoja nueva y vacía (no una copia de la del vendedor: tendría ventas, clientes y el código de acceso anterior).
+- [ ] El comprador eligió su propio código de acceso al primer ingreso.
+- [ ] Probó una venta, una compra y un respaldo.
+- [ ] Sabe que las claves de IA son suyas y se cargan en *Configuración*.
+
+## Seguridad
+
+- El acceso es por un código que se guarda con sal y hash SHA-256 (nunca en texto). Tras 5 intentos fallidos seguidos hay bloqueo, que crece con cada tanda (5, 10, 15… hasta 60 minutos). La sesión dura 6 horas y "Salir" la invalida en el servidor.
+- El código inicial `1234` no se puede conservar: la app obliga a cambiarlo. Los nuevos deben tener 6 o más caracteres y no ser triviales.
+- Todo texto que se muestra se escapa (nombres, observaciones, etc.) y hay una prueba automática con textos hostiles en todas las pantallas.
+- Las celdas de texto se guardan como texto (no se interpretan como fórmulas) y los CSV exportados neutralizan celdas que empiezan con `=`, `+`, `-` o `@`.
+- Las claves de IA viven en las propiedades del script, no en la hoja ni en el navegador, y no se devuelven a la pantalla.
+- La foto y el stock de un producto solo cambian por sus operaciones propias, no por edición o importación.
+- Límites: el sistema está pensado para 1-2 usuarios con un código compartido; no hay usuarios con permisos distintos. El bloqueo por intentos es global (un atacante podría bloquear temporalmente el ingreso; el dueño siempre puede entrar desde el editor con `cambiarCodigoDesdeEditor('nuevo-codigo')`). Las fotos se comparten por enlace de solo lectura.
+
+## Pedido de compra desde Productos
+
+En **Productos** se marcan los artículos (casillas, "seleccionar todos los visibles" o el enlace "N bajo el mínimo: seleccionarlos"; también hay un filtro **solo bajo el mínimo**) y el botón **Pedido de compra** abre una ventana donde se ajusta proveedor, cantidad y costo de cada línea. Se crea **una orden por proveedor** (quedan en *Compras → Órdenes*, se pueden imprimir o copiar como texto para WhatsApp) y se reciben como cualquier otra orden. Es una alternativa a cargar la orden a mano en *Compras*.
 
 ## Diseño y celular
 
@@ -61,6 +90,7 @@ Al crear un producto desde el celular, "Sacar foto" abre la cámara trasera.
 En el editor de Apps Script elegí la función **`verificarInstalacion`** y presioná Ejecutar (o, desde la hoja, menú *Control de Stock → Verificar instalación*).
 Compara cada archivo pegado con la versión esperada y dice cuál no coincide y en qué líneas (archivo incompleto, versión anterior, nombre mal escrito).
 Dentro del sistema, una franja roja arriba avisa si falta algún archivo o hay versiones mezcladas.
+**Nota para quien modifique el código:** Apps Script borra los comentarios `/* ... */` con un buscador simple que también se activa dentro de textos (por ejemplo `accept="image/*"` hacía desaparecer ~100 líneas). Dentro de textos escribí `\x2A` en lugar de `*` después de una barra; la prueba `apps-script-safe.test.js` lo controla.
 Después de editar cualquier `.html` hay que regenerar `Manifest.gs` (`node stock-system/tools/gen-manifest.js`); una prueba lo controla.
 
 ## Primer uso recomendado
@@ -95,5 +125,6 @@ Volvé a implementar con una nueva versión; Google te pedirá aceptar los permi
 
 ```bash
 node stock-system/tests/server.test.js   # lógica del servidor con una hoja simulada
-node stock-system/tests/ui.test.js       # interfaz completa en Chromium (requiere Playwright)
+node stock-system/tests/ui.test.js       # interfaz completa en Chromium (requiere Playwright), incluye textos hostiles y celular
+node stock-system/tests/apps-script-safe.test.js   # simula el recorte de comentarios de Apps Script sobre los HTML
 ```

@@ -213,7 +213,7 @@ VIEWS.datos = async main => {
       const head = rows[0].map(h => map[normH(h)] || null);
       const ok = head.filter(Boolean);
       if (!ok.length || ok.indexOf('Nombre') < 0) { $('#i_msg').innerHTML = '<span class="bad">No se reconocen las columnas. Descargá la plantilla y usá esos encabezados (debe existir "Nombre").</span>'; return; }
-      imp.filas = rows.slice(1).map(r => { const o = {}; head.forEach((c, i) => { if (c) o[c] = NUM_COLS.indexOf(c) >= 0 ? numCSV(r[i] === undefined ? '' : r[i]) : String(r[i] === undefined ? '' : r[i]).trim(); }); return o; });
+      imp.filas = rows.slice(1).map(r => { const o = {}; head.forEach((c, i) => { if (c) o[c] = NUM_COLS.indexOf(c) >= 0 ? numCSV(r[i] === undefined ? '' : r[i]) : String(r[i] === undefined ? '' : r[i]).trim().replace(/^'(?=[=+\-@])/, ''); }); return o; });
       $('#i_msg').textContent = `${imp.filas.length} filas listas. Columnas reconocidas: ${ok.join(', ')}.`;
       $('#i_go').disabled = false;
     };
