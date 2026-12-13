@@ -28,7 +28,7 @@ const parseJSON = (s, d) => { try { return JSON.parse(s); } catch (e) { return d
 
 /* ===== Estado ===== */
 const S = {
-  token: null, view: 'panel', tab: {}, skew: 0, loadedAt: 0, operador: '', scanSel: null, held: [], cfg: {}, prods: [], clientes: [], provs: [], listas: [], preciosLista: [], promos: [], recetas: [],
+  token: null, view: 'ventas', tab: {}, skew: 0, loadedAt: 0, operador: '', scanSel: null, held: [], cfg: {}, prods: [], clientes: [], provs: [], listas: [], preciosLista: [], promos: [], recetas: [],
   cart: [], venta: { clienteId: 'CLI-0000', lista: 'Minorista', descG: 0, pagos: [{ metodo: 'Efectivo', monto: 0, auto: true }], obs: '' },
   doc: { compra: { proveedorId: '', factura: '', obs: '', items: [] }, orden: { proveedorId: '', obs: '', items: [] } }
 };
@@ -508,7 +508,7 @@ $('#loginForm').addEventListener('submit', e => {
       try { await load(); } catch (err) { $('#loginErr').textContent = err.message; return; }
       $('#login').hidden = true; $('#app').hidden = false;
       try { S.held = JSON.parse(store.get('held') || '[]'); } catch (err) { S.held = []; }
-      go(S.view || 'panel');
+      go(S.view || 'ventas');
       askOperador();
       startAutoRefresh();
       if (r.codigoPorDefecto) toast('Estás usando el código inicial. Cambialo en Configuración.', true);
