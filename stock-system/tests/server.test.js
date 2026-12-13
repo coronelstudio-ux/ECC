@@ -433,4 +433,89 @@ test('conteo masivo y ventas grandes escriben en lote', () => {
   assert.strictEqual(prod('CIN').Nombre, 'Cinta', 'el resto de la tabla quedó intacto');
 });
 
+
+const PNG = 'data:image/png;base64,' + Buffer.from('imagen-de-prueba').toString('base64');
+
+test('fotos: subir a Drive, reemplazar y quitar', () => {
+  fail('subirFoto', { codigo: 'TAZ', imagen: 'data:text/html;base64,AAAA' }, /JPG, PNG o WebP/);
+  fail('subirFoto', { codigo: 'NOEXISTE', imagen: PNG }, /inexistente/);
+  const r = ok('subirFoto', { codigo: 'TAZ', imagen: PNG });
+  assert.ok(r.foto && r.compartida);
+  assert.strictEqual(prod('TAZ').Foto, r.foto);
+  assert.strictEqual(ctx.DriveApp._files[r.foto].sharing, 'ANYONE_WITH_LINKVIEW');
+  const r2 = ok('subirFoto', { codigo: 'TAZ', imagen: PNG });
+  assert.notStrictEqual(r2.foto, r.foto);
+  assert.strictEqual(ctx.DriveApp._files[r.foto].trashed, true, 'la foto anterior se manda a la papelera');
+  assert.ok(call('subirFoto', { codigo: 'TAZ', imagen: PNG }).sync.productos[0].Foto, 'sync trae la foto');
+  ok('quitarFoto', { codigo: 'TAZ' });
+  assert.strictEqual(prod('TAZ').Foto, '');
+});
+
+test('fotos: guardar el producto no pierde la foto', () => {
+  ok('subirFoto', { codigo: 'CAJ', imagen: PNG });
+  const f = prod('CAJ').Foto;
+  ok('guardar', { tabla: 'Productos', data: { Codigo: 'CAJ', Precio: 6000 } });
+  assert.strictEqual(prod('CAJ').Foto, f);
+});
+
+test('IA: configurar, no exponer claves y validar', () => {
+  assert.strictEqual(ok('iaEstado').listo, false);
+  assert.strictEqual(ok('bootstrap').ia.listo, false);
+  fail('guardarIA', { activo: 'gemini', proveedores: {} }, /Cargá la clave/);
+  fail('guardarIA', { activo: 'anthropic', proveedores: { anthropic: { clave: 'sk-ant-' + 'x'.repeat(20) } } }, /no genera ni edita imágenes/);
+  fail('guardarIA', { activo: '', proveedores: { gemini: { clave: 'corta' } } }, /no parece válida/);
+  fail('guardarIA', { activo: '', proveedores: { gemini: { clave: 'a'.repeat(20), modelo: 'mal modelo!' } } }, /Nombre de modelo/);
+  const e = ok('guardarIA', { activo: 'gemini', proveedores: { gemini: { clave: 'AIza-' + 'k'.repeat(30) }, anthropic: { clave: 'sk-ant-' + 'z'.repeat(20) } } });
+  assert.strictEqual(e.listo, true);
+  assert.strictEqual(JSON.stringify(e.proveedores.map(x => x.clave)), '[true,false,true]');
+  assert.ok(!JSON.stringify(call('iaEstado')).includes('AIza-'), 'la clave nunca vuelve al navegador');
+  assert.ok(!JSON.stringify(call('bootstrap')).includes('AIza-'));
+});
+
+test('IA: probar conexión y mejorar foto con Gemini', () => {
+  const llamadas = [];
+  ctx.__fetch = (url, opts) => {
+    llamadas.push({ url, opts });
+    if (/generateContent/.test(url)) return { code: 200, body: JSON.stringify({ candidates: [{ content: { parts: [{ text: 'listo' }, { inlineData: { mimeType: 'image/png', data: Buffer.from('fondo-blanco').toString('base64') } }] } }] }) };
+    return { code: 200, body: '{}' };
+  };
+  assert.match(ok('probarIA', { proveedor: 'gemini' }).mensaje, /Conexión correcta/);
+  const r = ok('mejorarFoto', { imagen: PNG });
+  assert.match(r.imagen, /^data:image\/png;base64,/);
+  const g = llamadas.find(c => /generateContent/.test(c.url));
+  assert.ok(/gemini-2\.5-flash-image/.test(g.url));
+  assert.strictEqual(g.opts.headers['x-goog-api-key'].slice(0, 5), 'AIza-', 'la clave viaja en el encabezado, no en la URL');
+  assert.ok(!g.url.includes('AIza-'));
+  assert.match(JSON.parse(g.opts.payload).contents[0].parts[0].text, /white background/);
+  assert.strictEqual(r.restantes, 29);
+});
+
+test('IA: errores del servicio no filtran la clave y hay tope diario', () => {
+  ctx.__fetch = () => ({ code: 429, body: 'quota AIza-' + 'k'.repeat(30) + ' exceeded' });
+  const r = call('mejorarFoto', { imagen: PNG });
+  assert.ok(!r.ok);
+  assert.match(r.error, /429/);
+  assert.ok(!r.error.includes('AIza-'), 'se oculta la clave en el mensaje');
+  assert.match(call('probarIA', { proveedor: 'openai' }).error, /Todavía no hay una clave/);
+  ctx.__fetch = () => ({ code: 200, body: JSON.stringify({ candidates: [{ content: { parts: [{ inlineData: { mimeType: 'image/png', data: 'QQ==' } }] } }] }) });
+  for (let i = 0; i < 29; i++) assert.ok(call('mejorarFoto', { imagen: PNG }).ok);
+  assert.match(call('mejorarFoto', { imagen: PNG }).error, /tope de 30/);
+});
+
+test('IA: OpenAI envía la imagen como archivo y se puede desactivar', () => {
+  ok('guardarIA', { activo: 'openai', proveedores: { openai: { clave: 'sk-' + 'o'.repeat(30), modelo: 'gpt-image-1' } } });
+  let visto = null;
+  ctx.__fetch = (url, opts) => { visto = { url, opts }; return { code: 200, body: JSON.stringify({ data: [{ b64_json: 'QQ==' }] }) }; };
+  ctx.CacheService.getScriptCache().remove('iacnt_' + vm.runInContext("now().slice(0, 10)", ctx));
+  assert.match(ok('mejorarFoto', { imagen: PNG }).imagen, /^data:image\/png;base64,QQ==/);
+  assert.strictEqual(visto.url, 'https://api.openai.com/v1/images/edits');
+  assert.ok(visto.opts.payload.image.bytes, 'imagen como blob');
+  assert.match(visto.opts.headers.Authorization, /^Bearer sk-/);
+  ok('guardarIA', { activo: '', proveedores: { openai: { borrar: true }, gemini: { borrar: true }, anthropic: { borrar: true } } });
+  const e = ok('iaEstado');
+  assert.strictEqual(e.listo, false);
+  assert.ok(e.proveedores.every(x => !x.clave));
+  fail('mejorarFoto', { imagen: PNG }, /no está activada/);
+});
+
 console.log(`\n${passed} pruebas OK` + (process.exitCode ? ' (con fallos)' : ''));

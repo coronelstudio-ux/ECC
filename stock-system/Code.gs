@@ -13,7 +13,7 @@ const CASH = 'Efectivo';
 // Columnas por pestaña. Un "*" marca columnas de texto (se guardan como texto plano).
 const SCHEMA = {
   Config: 'Clave*,Valor*',
-  Productos: 'Codigo*,CodigoBarras*,Nombre*,Categoria*,Unidad*,Tipo*,ProveedorID*,Costo,Precio,IVA,StockMin,Stock,Activo*',
+  Productos: 'Codigo*,CodigoBarras*,Nombre*,Categoria*,Unidad*,Tipo*,ProveedorID*,Costo,Precio,IVA,StockMin,Stock,Activo*,Foto*',
   Clientes: 'ID*,Nombre*,RUC*,Telefono*,Direccion*,Email*,Lista*,Activo*',
   Proveedores: 'ID*,Nombre*,RUC*,Telefono*,Email*,Direccion*,Contacto*,Activo*',
   ListasPrecios: 'Nombre*,Porcentaje',
@@ -290,7 +290,8 @@ function actions_() {
     bootstrap: [bootstrap, false], productos: [productos, false], dashboard: [dashboard, false], reporte: [reporte, false],
     listar: [listar, false], buscarVentas: [buscarVentas, false], detalle: [detalle, false], alertas: [alertas, false],
     rotacion: [rotacion, false], exportar: [exportar, false], auditoriaStock: [auditoriaStock, false],
-    operador: [fijarOperador, false],
+    operador: [fijarOperador, false], iaEstado: [iaEstado, false], probarIA: [probarIA, false], mejorarFoto: [mejorarFoto, false],
+    guardarIA: [guardarIA, true], subirFoto: [subirFoto, true], quitarFoto: [quitarFoto, true],
     guardar: [guardar, true], eliminar: [eliminar, true], importar: [importar, true],
     venta: [venta, true], anularVenta: [anularVenta, true], devolverVenta: [devolverVenta, true],
     compra: [compra, true], anularCompra: [anularCompra, true], devolverCompra: [devolverCompra, true],
@@ -351,6 +352,7 @@ function bootstrap() {
     ahora: now(),
     cfg: publicCfg(),
     productos: strip(readAll('Productos')),
+    ia: iaPublico(),
     clientes: strip(readAll('Clientes')),
     proveedores: strip(readAll('Proveedores')),
     listas: strip(readAll('ListasPrecios')),
@@ -1285,4 +1287,166 @@ function respaldoDiario(p) {
   return {
     activo: ScriptApp.getProjectTriggers().some(function (t) { return t.getHandlerFunction() === 'respaldoAutomatico'; })
   };
+}
+
+
+// ---------------------------------------------------------------- fotos de productos e inteligencia artificial
+
+const APP_VERSION = '2.0.0';
+const IA_MAX_DIA = 30; // tope de fotos mejoradas por día: evita gastos inesperados si la clave es de pago
+const IA_PROMPT = 'Edit this product photo: keep the product exactly as it is (shape, colors, text and details) and place it centered on a clean pure white background with a soft natural shadow, professional e-commerce catalog style. Do not add, remove or change anything on the product.';
+const IA = {
+  gemini: { nombre: 'Google Gemini', modelo: 'gemini-2.5-flash-image', imagen: true },
+  openai: { nombre: 'OpenAI (ChatGPT)', modelo: 'gpt-image-1', imagen: true },
+  anthropic: { nombre: 'Anthropic (Claude)', modelo: 'claude-sonnet-5-5', imagen: false }
+};
+const FOTOS_CARPETA = 'Control de Stock - Fotos';
+
+function iaProps() { return PropertiesService.getScriptProperties(); }
+
+/** Estado público de la IA: nunca incluye las claves, solo si están cargadas. */
+function iaEstado() {
+  const pr = iaProps();
+  const activo = pr.getProperty('IA_ACTIVO') || '';
+  const out = { version: APP_VERSION, activo: activo, prompt: pr.getProperty('IA_PROMPT') || IA_PROMPT, maxDia: IA_MAX_DIA, proveedores: [] };
+  Object.keys(IA).forEach(function (k) {
+    out.proveedores.push({
+      id: k, nombre: IA[k].nombre, imagen: IA[k].imagen, modeloDefault: IA[k].modelo,
+      modelo: pr.getProperty('IA_MODEL_' + k) || IA[k].modelo, clave: !!pr.getProperty('IA_KEY_' + k)
+    });
+  });
+  out.listo = !!(activo && IA[activo] && IA[activo].imagen && pr.getProperty('IA_KEY_' + activo));
+  return out;
+}
+function iaPublico() {
+  const e = iaEstado();
+  return { listo: e.listo, activo: e.activo, version: e.version };
+}
+function guardarIA(p) {
+  const pr = iaProps();
+  const activo = String(p.activo || '');
+  if (activo && !IA[activo]) throw new Error('Proveedor desconocido');
+  if (activo && !IA[activo].imagen) throw new Error(IA[activo].nombre + ' no genera ni edita imágenes: elegí Gemini u OpenAI para mejorar fotos.');
+  const prov = p.proveedores || {};
+  Object.keys(IA).forEach(function (k) {
+    const d = prov[k] || {};
+    if (d.borrar) { pr.deleteProperty('IA_KEY_' + k); return; }
+    const clave = String(d.clave || '').trim();
+    if (clave) {
+      if (clave.length < 10 || clave.length > 300 || /\s/.test(clave)) throw new Error('La clave de ' + IA[k].nombre + ' no parece válida.');
+      pr.setProperty('IA_KEY_' + k, clave);
+    }
+    const modelo = String(d.modelo || '').trim();
+    if (modelo) {
+      if (!/^[A-Za-z0-9._:\-]{3,80}$/.test(modelo)) throw new Error('Nombre de modelo inválido para ' + IA[k].nombre);
+      pr.setProperty('IA_MODEL_' + k, modelo);
+    } else pr.deleteProperty('IA_MODEL_' + k);
+  });
+  if (activo && !pr.getProperty('IA_KEY_' + activo)) throw new Error('Cargá la clave de ' + IA[activo].nombre + ' antes de activarlo.');
+  if (activo) pr.setProperty('IA_ACTIVO', activo); else pr.deleteProperty('IA_ACTIVO');
+  const prompt = String(p.prompt || '').trim();
+  if (prompt.length > 1500) throw new Error('El texto de instrucciones es demasiado largo.');
+  if (prompt && prompt !== IA_PROMPT) pr.setProperty('IA_PROMPT', prompt); else pr.deleteProperty('IA_PROMPT');
+  return iaEstado();
+}
+
+function iaLimpiar(texto, clave) {
+  let t = String(texto || '').slice(0, 300);
+  if (clave) t = t.split(clave).join('***');
+  return t.replace(/\s+/g, ' ');
+}
+function iaPedir(url, opts, clave) {
+  opts.muteHttpExceptions = true;
+  const res = UrlFetchApp.fetch(url, opts);
+  const code = res.getResponseCode();
+  if (code < 200 || code >= 300) {
+    let msg = 'El servicio respondió ' + code;
+    if (code === 401 || code === 403) msg += ' (la clave no es válida o no tiene permiso)';
+    else if (code === 429) msg += ' (se acabó la cuota o hay demasiados pedidos; si usás un plan gratuito, probablemente no incluya imágenes)';
+    throw new Error(msg + ': ' + iaLimpiar(res.getContentText(), clave));
+  }
+  return res.getContentText();
+}
+function probarIA(p) {
+  const id = String(p.proveedor || '');
+  if (!IA[id]) throw new Error('Proveedor desconocido');
+  const clave = iaProps().getProperty('IA_KEY_' + id);
+  if (!clave) throw new Error('Todavía no hay una clave guardada para ' + IA[id].nombre + '.');
+  if (id === 'gemini') iaPedir('https://generativelanguage.googleapis.com/v1beta/models?pageSize=1', { method: 'get', headers: { 'x-goog-api-key': clave } }, clave);
+  else if (id === 'openai') iaPedir('https://api.openai.com/v1/models', { method: 'get', headers: { Authorization: 'Bearer ' + clave } }, clave);
+  else iaPedir('https://api.anthropic.com/v1/models?limit=1', { method: 'get', headers: { 'x-api-key': clave, 'anthropic-version': '2023-06-01' } }, clave);
+  return { mensaje: 'Conexión correcta con ' + IA[id].nombre + '.' + (IA[id].imagen ? '' : ' (Este proveedor no genera imágenes: la clave queda guardada para usos futuros).') };
+}
+
+function parseImagen(dataUrl, maxChars) {
+  const m = /^data:(image\/(?:jpeg|png|webp));base64,([A-Za-z0-9+\/=]+)$/.exec(String(dataUrl || ''));
+  if (!m) throw new Error('La imagen debe ser JPG, PNG o WebP.');
+  if (m[2].length > (maxChars || 2500000)) throw new Error('La imagen es demasiado grande. Probá con una más chica.');
+  return { mime: m[1], b64: m[2] };
+}
+function mejorarFoto(p) {
+  const e = iaEstado();
+  if (!e.listo) throw new Error('La mejora de fotos con IA no está activada. Configurala en Configuración → Fotos e inteligencia artificial.');
+  const cache = CacheService.getScriptCache();
+  const ckey = 'iacnt_' + now().slice(0, 10);
+  const usados = num(cache.get(ckey));
+  if (usados >= IA_MAX_DIA) throw new Error('Se alcanzó el tope de ' + IA_MAX_DIA + ' fotos mejoradas por hoy.');
+  const img = parseImagen(p.imagen, 2500000);
+  const pr = iaProps();
+  const clave = pr.getProperty('IA_KEY_' + e.activo);
+  const modelo = pr.getProperty('IA_MODEL_' + e.activo) || IA[e.activo].modelo;
+  let out;
+  if (e.activo === 'gemini') {
+    const body = { contents: [{ parts: [{ text: e.prompt }, { inline_data: { mime_type: img.mime, data: img.b64 } }] }], generationConfig: { responseModalities: ['TEXT', 'IMAGE'] } };
+    const txt = iaPedir('https://generativelanguage.googleapis.com/v1beta/models/' + encodeURIComponent(modelo) + ':generateContent',
+      { method: 'post', contentType: 'application/json', headers: { 'x-goog-api-key': clave }, payload: JSON.stringify(body) }, clave);
+    const j = JSON.parse(txt);
+    const parts = (((j.candidates || [])[0] || {}).content || {}).parts || [];
+    const part = parts.find(function (x) { return (x.inlineData || x.inline_data); });
+    const d = part && (part.inlineData || part.inline_data);
+    if (!d || !d.data) throw new Error('El servicio no devolvió una imagen. Probá de nuevo o con otra foto.');
+    out = { mime: d.mimeType || d.mime_type || 'image/png', b64: d.data };
+  } else {
+    const blob = Utilities.newBlob(Utilities.base64Decode(img.b64), img.mime, 'foto.' + (img.mime === 'image/png' ? 'png' : img.mime === 'image/webp' ? 'webp' : 'jpg'));
+    const txt = iaPedir('https://api.openai.com/v1/images/edits',
+      { method: 'post', headers: { Authorization: 'Bearer ' + clave }, payload: { model: modelo, prompt: e.prompt, image: blob, size: '1024x1024' } }, clave);
+    const d = (JSON.parse(txt).data || [])[0];
+    if (!d || !d.b64_json) throw new Error('El servicio no devolvió una imagen. Probá de nuevo o con otra foto.');
+    out = { mime: 'image/png', b64: d.b64_json };
+  }
+  cache.put(ckey, String(usados + 1), 86400);
+  return { imagen: 'data:' + out.mime + ';base64,' + out.b64, restantes: IA_MAX_DIA - usados - 1 };
+}
+
+function carpetaFotos() {
+  const it = DriveApp.getFoldersByName(FOTOS_CARPETA);
+  return it.hasNext() ? it.next() : DriveApp.createFolder(FOTOS_CARPETA);
+}
+function subirFoto(p) {
+  const ctx = stockCtx();
+  const prod = ctx.byCode[String(p.codigo || '')];
+  if (!prod) throw new Error('Producto inexistente');
+  const img = parseImagen(p.imagen, 2500000);
+  const ext = img.mime === 'image/png' ? 'png' : img.mime === 'image/webp' ? 'webp' : 'jpg';
+  const blob = Utilities.newBlob(Utilities.base64Decode(img.b64), img.mime, prod.Codigo + '.' + ext);
+  const file = carpetaFotos().createFile(blob);
+  let compartida = true;
+  try { file.setSharing(DriveApp.Access.ANYONE_WITH_LINK, DriveApp.Permission.VIEW); } catch (e) { compartida = false; }
+  const antes = String(prod.Foto || '');
+  prod.Foto = file.getId();
+  ctx.dirty[prod.Codigo] = prod;
+  flush(ctx);
+  if (antes) { try { DriveApp.getFileById(antes).setTrashed(true); } catch (e) { /* ya no existe */ } }
+  return { foto: prod.Foto, compartida: compartida };
+}
+function quitarFoto(p) {
+  const ctx = stockCtx();
+  const prod = ctx.byCode[String(p.codigo || '')];
+  if (!prod) throw new Error('Producto inexistente');
+  const antes = String(prod.Foto || '');
+  prod.Foto = '';
+  ctx.dirty[prod.Codigo] = prod;
+  flush(ctx);
+  if (antes) { try { DriveApp.getFileById(antes).setTrashed(true); } catch (e) { /* ya no existe */ } }
+  return { foto: '' };
 }

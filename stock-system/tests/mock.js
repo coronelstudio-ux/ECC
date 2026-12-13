@@ -41,10 +41,21 @@ function makeContext() {
     getId: () => 'x', getName: () => 'Control de Stock'
   };
   const cacheStore = {};
+  const propStore = {};
+  const files = {};
+  const driveMock = {
+    Access: { ANYONE_WITH_LINK: 'ANYONE_WITH_LINK' }, Permission: { VIEW: 'VIEW' },
+    _files: files, _folders: [],
+    getFoldersByName(n) { const f = driveMock._folders.filter(x => x.n === n); let i = 0; return { hasNext: () => i < f.length, next: () => f[i++] }; },
+    createFolder(n) { const f = { n, createFile(blob) { const id = '1MockFotoDrive' + String(Object.keys(files).length).padStart(6, '0'); files[id] = { id, blob, trashed: false, sharing: null, getId: () => id, setSharing(a, p) { files[id].sharing = a + p; }, setTrashed(t) { files[id].trashed = t; } }; return files[id]; } }; driveMock._folders.push(f); return f; },
+    getFileById(id) { if (!files[id]) throw new Error('No existe'); return files[id]; }
+  };
   const ctx = {
     console,
     SpreadsheetApp: { openById: () => ss, getActiveSpreadsheet: () => ss },
-    PropertiesService: { getScriptProperties: () => ({ getProperty: () => null }) },
+    PropertiesService: { getScriptProperties: () => ({ getProperty: k => (k in propStore ? propStore[k] : null), setProperty: (k, v) => { propStore[k] = String(v); }, deleteProperty: k => { delete propStore[k]; } }) },
+    UrlFetchApp: { fetch: (url, opts) => { const r = ctx.__fetch ? ctx.__fetch(url, opts) : { code: 599, body: 'sin red' }; return { getResponseCode: () => r.code, getContentText: () => r.body }; } },
+    DriveApp: driveMock,
     LockService: { getScriptLock: () => ({ waitLock() {}, releaseLock() {} }) },
     CacheService: { getScriptCache: () => ({ get: k => cacheStore[k] || null, put: (k, v) => { cacheStore[k] = v; }, remove: k => { delete cacheStore[k]; } }) },
     Utilities: {
@@ -54,6 +65,8 @@ function makeContext() {
         return pat === 'yyyy-MM-dd' ? s.slice(0, 10) : s;
       },
       getUuid: () => crypto.randomUUID(),
+      base64Decode: b => Array.from(Buffer.from(b, 'base64')),
+      newBlob: (bytes, mime, name) => ({ bytes, mime, name }),
       computeDigest: (alg, str) => Array.from(crypto.createHash('sha256').update(str).digest()).map(b => (b > 127 ? b - 256 : b)),
       DigestAlgorithm: { SHA_256: 'SHA_256' }, Charset: { UTF_8: 'UTF_8' }
     }

@@ -35,9 +35,60 @@ function mostrarMargen() {
   const c = N($('#f_Costo').value), pr = N($('#f_Precio').value);
   el.innerHTML = pr > 0 ? (c > pr ? '<span class="bad">⚠ el costo supera al precio</span>' : `Margen actual: <b>${Math.round((pr - c) / pr * 100)} %</b> · ganancia ${gs(pr - c)}`) : '';
 }
+/* ----- Foto del producto: sacar con el celular, elegir de la galería y (opcional) mejorar con IA ----- */
+let FOTO = { data: null, original: null, quitar: false, ex: null };
+function fotoBlockHTML() {
+  return `<div class="photo" id="fotoBox"><div id="fotoPrev"></div><div class="acts">
+    <button type="button" id="fh_cam">📷 Sacar foto</button><button type="button" id="fh_gal">Elegir de la galería</button>
+    <button type="button" id="fh_ia" hidden>✨ Fondo blanco con IA</button><button type="button" id="fh_undo" hidden>Volver a la original</button>
+    <button type="button" class="dng" id="fh_del" hidden>Quitar foto</button>
+    <input type="file" accept="image/*" capture="environment" id="fh_f1" hidden><input type="file" accept="image/*" id="fh_f2" hidden></div>
+    <div class="hint" id="fh_msg">La foto se reduce y se guarda en tu Drive. Con el celular, "Sacar foto" abre la cámara.</div></div>`;
+}
+function fotoRefresh() {
+  const nombre = ($('#f_Nombre') || {}).value || (FOTO.ex && FOTO.ex.Nombre) || '?';
+  const cat = ($('#f_Categoria') || {}).value || '';
+  const prev = $('#fotoPrev');
+  if (!prev) return;
+  if (FOTO.data) prev.innerHTML = `<div class="ph" style="background:#fff;width:104px;height:104px;aspect-ratio:auto"><img src="${FOTO.data}" alt="Foto nueva"></div>`;
+  else prev.innerHTML = thumbHTML({ Nombre: nombre, Categoria: cat, Foto: FOTO.quitar ? '' : (FOTO.ex && FOTO.ex.Foto) });
+  const tiene = FOTO.data || (FOTO.ex && FOTO.ex.Foto && !FOTO.quitar);
+  $('#fh_del').hidden = !tiene;
+  $('#fh_ia').hidden = !(FOTO.data && S.ia && S.ia.listo);
+  $('#fh_undo').hidden = !FOTO.original;
+}
+function fotoBind() {
+  const msg = t => { $('#fh_msg').textContent = t; };
+  const leer = async inp => {
+    const f = inp.files && inp.files[0];
+    inp.value = '';
+    if (!f) return;
+    try { FOTO.data = await resizeImage(f, 900); FOTO.original = null; FOTO.quitar = false; msg('Foto lista. Se sube al guardar el producto.'); fotoRefresh(); }
+    catch (e) { toast(e.message, true); }
+  };
+  $('#fh_cam').onclick = () => $('#fh_f1').click();
+  $('#fh_gal').onclick = () => $('#fh_f2').click();
+  $('#fh_f1').onchange = e => leer(e.target);
+  $('#fh_f2').onchange = e => leer(e.target);
+  $('#fh_del').onclick = () => { FOTO.data = null; FOTO.original = null; FOTO.quitar = true; msg('La foto se quitará al guardar.'); fotoRefresh(); };
+  $('#fh_undo').onclick = () => { FOTO.data = FOTO.original; FOTO.original = null; msg('Se volvió a la foto original.'); fotoRefresh(); };
+  $('#fh_ia').onclick = async () => {
+    const btn = $('#fh_ia');
+    btn.disabled = true; msg('Mejorando la foto con IA… puede tardar unos segundos.');
+    const r = await act(() => call('mejorarFoto', { imagen: FOTO.data }));
+    btn.disabled = false;
+    if (!r) return msg('No se pudo mejorar la foto. Se conserva la original.');
+    FOTO.original = FOTO.data; FOTO.data = r.imagen;
+    msg(`Listo. Revisá que el producto se vea igual que el real (la IA puede cambiar detalles). Quedan ${r.restantes} mejoras hoy.`);
+    fotoRefresh();
+  };
+  ['#f_Nombre', '#f_Categoria'].forEach(id => $(id) && $(id).addEventListener('input', () => { if (!FOTO.data) fotoRefresh(); }));
+  fotoRefresh();
+}
 function openProductForm(prefill, after) {
   const ex = prefill && prefill.Codigo ? byCode(prefill.Codigo) : null;
   const vals = Object.assign({}, ex || {}, prefill && !ex ? prefill : {});
+  FOTO = { data: null, original: null, quitar: false, ex };
   openForm(ex ? 'Editar producto' : 'Nuevo producto', productFields(!ex), vals, async o => {
     if (ex) o.Codigo = ex.Codigo;
     delete o.Margen;
@@ -45,17 +96,22 @@ function openProductForm(prefill, after) {
     ['Costo', 'Precio', 'StockMin', 'StockInicial'].forEach(k => { if (o[k] === '') o[k] = 0; });
     o.IVA = N(o.IVA);
     const r = await call('guardar', { tabla: 'Productos', data: o });
+    try {
+      if (FOTO.data) await call('subirFoto', { codigo: r.codigo, imagen: FOTO.data });
+      else if (FOTO.quitar && ex && ex.Foto) await call('quitarFoto', { codigo: r.codigo });
+    } catch (e) { toast('El producto se guardó, pero la foto no se pudo subir: ' + e.message, true); }
     await load();
     toast(ex ? 'Producto actualizado' : 'Producto creado');
     if (after) after(byCode(r.codigo));
     else if (S.view === 'productos') go('productos');
   }, {
-    wide: true, intro: '<datalist id="dl-cats">' + categorias().map(c => `<option value="${esc(c)}">`).join('') + '</datalist>',
+    wide: true, intro: '<datalist id="dl-cats">' + categorias().map(c => `<option value="${esc(c)}">`).join('') + '</datalist>' + fotoBlockHTML(),
     after: () => {
       $('#f_Precio').parentElement.insertAdjacentHTML('beforeend', '<small id="mgnow" class="muted"></small>');
       $('#f_Precio').addEventListener('input', mostrarMargen);
       $('#f_Costo').addEventListener('input', mostrarMargen);
       mostrarMargen();
+      fotoBind();
     }
   });
 }
@@ -72,6 +128,7 @@ VIEWS.productos = async main => {
       (!t || p.Nombre.toLowerCase().includes(t) || p.Codigo.toLowerCase().includes(t) || String(p.CodigoBarras).toLowerCase().includes(t)));
     $('#pl').innerHTML = `<p class="muted">${rows.length} productos</p>` + table([
       { h: '', f: p => `<input type="checkbox" data-sel="${esc(p.Codigo)}" ${sel.has(p.Codigo) ? 'checked' : ''} style="width:auto">` },
+      { h: '', f: p => thumbHTML(p, 'thumb') },
       { h: 'Código', f: p => esc(p.Codigo), nw: 1 }, { h: 'Barras', f: p => esc(p.CodigoBarras) }, { h: 'Producto', f: p => esc(p.Nombre) + (p.Activo === 'NO' ? ' ' + badge('inactivo', 'r') : '') },
       { h: 'Categoría', f: p => esc(p.Categoria) }, { h: 'Stock', r: 1, f: p => `<span class="${N(p.StockMin) > 0 && N(p.Stock) <= N(p.StockMin) ? 'bad' : ''}">${qty(p.Stock)}</span>` },
       { h: 'Costo', r: 1, f: p => gs(p.Costo) }, { h: 'Precio', r: 1, f: p => gs(p.Precio) }, { h: 'IVA', r: 1, f: p => N(p.IVA) ? p.IVA + '%' : 'Ex.' },

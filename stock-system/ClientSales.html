@@ -75,18 +75,17 @@ function renderCart() {
   const box = $('#cartBox');
   if (!box) return;
   if (!S.cart.length) {
-    box.innerHTML = '<div class="card muted center">Pasá el lector de códigos de barras o buscá un producto para empezar.</div>';
+    box.innerHTML = '<div class="empty-cart">Pasá el lector de códigos de barras o tocá un producto para empezar.</div>';
   } else {
-    box.innerHTML = `<div class="tw"><table><thead><tr><th>Producto</th><th class="r">Cant.</th><th class="r">Precio</th><th class="r">Desc %</th><th class="r">Total</th><th></th></tr></thead><tbody>` +
-      S.cart.map((l, i) => {
-        const p = byCode(l.codigo);
-        return `<tr><td>${esc(p.Nombre)}<br><span class="muted">${esc(p.Codigo)} · stock ${qty(p.Stock)}</span><div id="pn_${i}" class="okc" style="font-size:12px"></div></td>
-          <td class="r"><input type="number" min="0" step="any" data-f="cant" data-i="${i}" value="${l.cant}"></td>
-          <td class="r"><input type="number" min="0" data-f="precio" data-i="${i}" value="${l.precio}"></td>
-          <td class="r"><input type="number" min="0" max="100" data-f="descPct" data-i="${i}" value="${l.descPct}"></td>
-          <td class="r nowrap" id="lt_${i}"></td>
-          <td><button class="sm dng" data-del="${i}">✕</button></td></tr>`;
-      }).join('') + '</tbody></table></div>';
+    box.innerHTML = S.cart.map((l, i) => {
+      const p = byCode(l.codigo);
+      return `<div class="cl"><div class="cn"><b>${esc(p.Nombre)}</b><span class="muted">${esc(p.Codigo)} · stock ${qty(p.Stock)}</span><div id="pn_${i}" class="okc" style="font-size:12px"></div></div>
+        <button class="sm dng" data-del="${i}" aria-label="Quitar">✕</button>
+        <div class="cf"><label>Cant.<input type="number" min="0" step="any" data-f="cant" data-i="${i}" value="${l.cant}"></label>
+        <label>Precio<input type="number" min="0" data-f="precio" data-i="${i}" value="${l.precio}"></label>
+        <label>Desc. %<input type="number" min="0" max="100" data-f="descPct" data-i="${i}" value="${l.descPct}"></label>
+        <b id="lt_${i}"></b></div></div>`;
+    }).join('');
   }
   updateTotals();
 }
@@ -100,7 +99,7 @@ function updateTotals() {
   const tots = $('#tots');
   if (tots) {
     const unidades = S.cart.reduce((a, l) => a + N(l.cant), 0);
-    tots.innerHTML = `<div class="tot muted"><span>${S.cart.length} productos · ${qty(unidades)} unidades</span><span></span></div>
+    tots.innerHTML = `<div class="tot muted"><span>${S.cart.length} producto${S.cart.length === 1 ? '' : 's'} · ${qty(unidades)} unidad${unidades === 1 ? '' : 'es'}</span><span></span></div>
       <div class="tot"><span>Subtotal</span><span>${gs(c.bruto)}</span></div>
       ${c.bruto - c.total ? `<div class="tot okc"><span>Descuentos</span><span>-${gs(c.bruto - c.total)}</span></div>` : ''}
       <div class="tot muted"><span>IVA 10% / 5%</span><span>${gs(c.iva10)} / ${gs(c.iva5)}</span></div>
@@ -110,6 +109,8 @@ function updateTotals() {
   if (P.length === 1 && P[0].auto) { P[0].monto = c.total; const inp = $('#pm_0'); if (inp) inp.value = c.total; }
   renderCash(c.total);
   payStatus(c.total);
+  const bar = $('#cartBar');
+  if (bar) bar.querySelector('.t').innerHTML = `<small>${S.cart.length} producto${S.cart.length === 1 ? '' : 's'}</small><b>${gs(c.total)}</b>`;
 }
 /* Botones de cobro rápido: "Exacto" y los billetes más comunes que alcanzan para el total. */
 function renderCash(total) {
@@ -148,7 +149,7 @@ function renderSide() {
     <div id="tots"></div>
     <h3 style="margin-top:.8rem">Cobro</h3><div id="pagos"></div><div id="paystat" style="margin:.4rem 0"></div>
     <label class="fld"><span>Observación</span><input id="s_obs" value="${esc(S.venta.obs)}"></label>
-    <button class="pri" style="width:100%;margin-top:.7rem;font-size:1.1rem;padding:.7rem" id="cobrar">Cobrar e imprimir ticket <span class="kbd" style="color:#1f2937">F9</span></button>`;
+    <button class="pri" style="width:100%;margin-top:.7rem;font-size:1.1rem;padding:.7rem" id="cobrar">Cobrar e imprimir ticket <span class="kbd">F9</span></button>`;
   renderPagos();
   updateTotals();
 }
@@ -170,17 +171,49 @@ function holdCurrent() {
   persistHeld();
 }
 
+const stockBadge = p => N(p.Stock) <= 0 ? badge('Sin stock', 'n') : (N(p.StockMin) > 0 && N(p.Stock) <= N(p.StockMin) ? badge('Quedan ' + qty(p.Stock), 'y') : badge(qty(p.Stock), 'g'));
+function renderCatalog() {
+  const g = $('#pgrid');
+  if (!g) return;
+  const t = parseQty($('#q') ? $('#q').value : '').text.toLowerCase();
+  const cat = S.catSel || '';
+  const all = S.prods.filter(p => p.Activo !== 'NO' && (!cat || p.Categoria === cat) && (!t || p.Nombre.toLowerCase().includes(t) || p.Codigo.toLowerCase().includes(t) || String(p.CodigoBarras).includes(t)));
+  const rows = all.slice(0, 200);
+  g.className = 'pgrid' + (store.get('vista') === 'lista' ? ' list' : '');
+  g.innerHTML = rows.map(p => {
+    const out = N(p.Stock) <= 0 && S.cfg.StockNegativo !== 'SI';
+    return `<button type="button" class="pc ${out ? 'out' : ''}" data-code="${esc(p.Codigo)}" ${out ? 'disabled' : ''}>${thumbHTML(p)}<div class="nm">${esc(p.Nombre)}</div><div class="pr"><b>${gs(priceFor(p, S.venta.lista))}</b>${stockBadge(p)}</div></button>`;
+  }).join('') || '<div class="card muted center" style="grid-column:1/-1">No hay productos para mostrar.</div>';
+  const n = $('#pcount');
+  if (n) n.textContent = all.length > rows.length ? `Mostrando ${rows.length} de ${all.length}: usá la búsqueda para ver el resto.` : '';
+}
 function ventaNueva(box) {
   S.scanSel = '#q';
-  box.innerHTML = `<div class="sale"><div>
-    <div class="card"><div class="row"><div class="search grow"><input id="q" placeholder="Pasá el lector de códigos de barras o escribí código / nombre y Enter" autocomplete="off"><div class="sug" id="sug" hidden></div></div>
-      <button id="hold" title="F4">⏸ En espera</button><button id="clear">Limpiar</button></div>
-      <p class="muted" style="margin:.5rem 0 0;font-size:12px"><span class="kbd">F2</span> buscar · <span class="kbd">F4</span> poner en espera · <span class="kbd">F9</span> cobrar · <span class="kbd">3*código</span> agrega 3 unidades</p>
-      <div class="held" id="heldBox"></div></div>
-    <div id="cartBox"></div></div>
-    <div class="card" id="side"></div></div>`;
+  const cats = typeof categorias === 'function' ? categorias() : [];
+  box.innerHTML = `<div class="sale"><div class="catalog">
+    <div class="card"><div class="row"><div class="search grow"><input id="q" placeholder="Pasá el lector o escribí código / nombre y Enter" autocomplete="off"><div class="sug" id="sug" hidden></div></div>
+      <button type="button" id="vista" title="Cambiar entre fotos y lista">${store.get('vista') === 'lista' ? '▦ Fotos' : '☰ Lista'}</button></div>
+      <p class="muted" style="margin:.5rem 0 0;font-size:12px"><span class="kbd">F2</span> buscar · <span class="kbd">F4</span> poner en espera · <span class="kbd">F9</span> cobrar · <span class="kbd">3*código</span> agrega 3 unidades</p></div>
+    <div class="pills" id="pills"><button type="button" data-cat="" class="${S.catSel ? '' : 'on'}">Todo</button>${cats.map(c => `<button type="button" data-cat="${esc(c)}" class="${S.catSel === c ? 'on' : ''}">${esc(c)}</button>`).join('')}</div>
+    <div id="pgrid" class="pgrid"></div><p class="muted" id="pcount"></p></div>
+    <aside class="cartp" id="cartp"><div class="hd"><h3>Venta actual</h3><span class="row"><button id="hold" title="F4">⏸ En espera</button><button id="clear">Limpiar</button><button type="button" class="only-m" id="cartClose">Seguir vendiendo</button></span></div>
+      <div class="held" id="heldBox"></div>
+      <div id="cartBox" style="margin-top:.6rem"></div><div id="side"></div></aside></div>
+    <div id="cartBar"><div class="t"></div><button type="button" id="cartOpen">Ver y cobrar</button></div>`;
   attachSearch($('#q'), $('#sug'), (p, q) => addToCart(p.Codigo, q), t => { beep(false); toast(`No existe el producto "${t}"`, true); });
   $('#clear').onclick = () => { resetSale(); ventaNueva(box); };
+  $('#cartOpen').onclick = () => $('#cartp').classList.add('open');
+  $('#cartClose').onclick = () => $('#cartp').classList.remove('open');
+  $('#vista').onclick = () => { store.set('vista', store.get('vista') === 'lista' ? 'fotos' : 'lista'); $('#vista').textContent = store.get('vista') === 'lista' ? '▦ Fotos' : '☰ Lista'; renderCatalog(); };
+  $('#pills').onclick = e => { const b = e.target.closest('[data-cat]'); if (!b) return; S.catSel = b.dataset.cat; document.querySelectorAll('#pills button').forEach(x => x.classList.toggle('on', x === b)); renderCatalog(); };
+  $('#pgrid').onclick = e => {
+    const b = e.target.closest('[data-code]');
+    if (!b) return;
+    addToCart(b.dataset.code, 1);
+    if (!window.matchMedia('(max-width:900px)').matches) $('#q').focus();
+  };
+  $('#q').addEventListener('input', renderCatalog);
+  $('#q').addEventListener('keydown', e => { if (e.key === 'Enter') setTimeout(renderCatalog, 0); });
   $('#hold').onclick = () => {
     if (!S.cart.length) return toast('No hay productos para poner en espera.', true);
     holdCurrent(); resetSale(); ventaNueva(box); toast('Venta puesta en espera. Retomala desde los avisos amarillos.');
@@ -252,7 +285,8 @@ function ventaNueva(box) {
   renderHeld();
   renderSide();
   renderCart();
-  $('#q').focus();
+  renderCatalog();
+  if (!window.matchMedia('(max-width:900px)').matches) $('#q').focus();
 }
 
 async function cobrar(btn) {

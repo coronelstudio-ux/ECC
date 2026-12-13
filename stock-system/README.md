@@ -18,6 +18,8 @@ Montos en guaraníes con IVA incluido (10 %, 5 % y exento).
 | Códigos de barras | Lectura con lector USB/Bluetooth, etiquetas imprimibles Code 128 (50 × 30 mm) y generador de códigos propios |
 | Reportes y panel | Ventas por día, producto, categoría, cliente y método de cobro, ganancia, KPIs y gráficos |
 | Auditoría y precios | Auditoría de stock (compara con los movimientos y corrige), ajuste masivo de precios con vista previa y bitácora |
+| Fotos de productos | Sacar la foto con el celular o elegirla de la galería; se guarda reducida en una carpeta de tu Drive ("Control de Stock - Fotos") y se ve en el catálogo de ventas y en la lista de productos |
+| Mejora de fotos con IA (opcional) | Ventana en *Configuración → Fotos e inteligencia artificial*: versión del sistema, claves de API (Gemini u OpenAI), modelo e instrucción. Deja el fondo blanco; tope de 30 fotos por día |
 | Datos | Exportar/importar CSV, respaldo en Drive (manual y diario automático) |
 
 ## Instalación (una sola vez, unos 5 minutos)
@@ -36,6 +38,23 @@ Montos en guaraníes con IVA incluido (10 %, 5 % y exento).
 7. Opcional: **Datos y respaldo → Activar respaldo diario**.
 
 Si cambiás el código del script, volvé a implementar con **Gestionar implementaciones → Editar → Nueva versión**.
+
+## Diseño y celular
+
+El sistema usa una barra superior (en el celular, una barra inferior) y colores ciruela y coral. En **Ventas** hay un catálogo con fotos y categorías
+(se puede pasar a lista) y el carrito a la derecha; en el celular el carrito se abre desde la barra flotante "Ver y cobrar".
+Al crear un producto desde el celular, "Sacar foto" abre la cámara trasera.
+
+## Fotos e inteligencia artificial
+
+- Las fotos funcionan sin IA. Sin una foto, el producto muestra un cuadro de color con la inicial.
+- La IA es opcional: en *Configuración → Configurar IA y fotos…* se carga la clave y se elige el servicio. Las claves se guardan en las propiedades
+  del script (no en la hoja) y nunca vuelven a mostrarse. Los errores del servicio no incluyen la clave.
+- **Gemini** y **OpenAI** pueden editar imágenes. **Claude (Anthropic) no genera imágenes**: su clave puede guardarse y probarse, pero no se ofrece para mejorar fotos.
+- Los planes gratuitos de estos servicios suelen no incluir imágenes y los de pago cobran por uso: revisá las condiciones y los modelos vigentes
+  de cada proveedor. Los llamados a las APIs están hechos según su documentación pero **no se probaron contra los servicios reales** (solo con simulación): usá "Guardar y probar" y mejorá una foto de prueba antes de depender de esto.
+- La foto mejorada siempre se muestra para revisarla antes de guardar; la IA puede alterar detalles del producto.
+- Las fotos se comparten por enlace (solo lectura) para poder mostrarse en el sistema. Si tu cuenta de Google bloquea eso, solo se verán desde tu misma cuenta.
 
 ## Primer uso recomendado
 
@@ -62,8 +81,8 @@ Si cambiás el código del script, volvé a implementar con **Gestionar implemen
 
 ## Actualizar una versión anterior
 
-Pegá los archivos nuevos y ejecutá `setup` otra vez: agrega las columnas nuevas (Operador, Recibido, PrecioLista) y la pestaña `CambiosPrecio` sin borrar datos.
-Volvé a implementar con una nueva versión.
+Pegá los archivos nuevos (incluido `appsscript.json`, que agrega el permiso para conectarse a servicios externos) y ejecutá `setup` otra vez: agrega las columnas nuevas (Operador, Recibido, PrecioLista, Foto) y la pestaña `CambiosPrecio` sin borrar datos.
+Volvé a implementar con una nueva versión; Google te pedirá aceptar los permisos nuevos.
 
 ## Pruebas
 

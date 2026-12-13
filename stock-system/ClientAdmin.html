@@ -259,7 +259,14 @@ VIEWS.config = async main => {
       <label class="fld"><span>Código nuevo (mín. 4)</span><input type="password" id="cc_n" autocomplete="off"></label>
       <label class="fld"><span>Repetir código nuevo</span><input type="password" id="cc_r" autocomplete="off"></label></div>
       <div style="display:flex;justify-content:flex-end;margin-top:.8rem"><button class="pri">Cambiar código</button></div></form>
-      <p class="muted">La sesión dura 6 horas. Tras 5 intentos fallidos el acceso se bloquea 5 minutos.</p></div></div>`;
+      <p class="muted">La sesión dura 6 horas. Tras 5 intentos fallidos el acceso se bloquea 5 minutos.</p></div>
+    <div class="card"><h3>Fotos e inteligencia artificial</h3>
+      <p class="muted" style="margin-top:0">Versión del sistema: <b>${esc((S.ia && S.ia.version) || '')}</b></p>
+      <p id="ia_est"></p>
+      <p class="muted">Las fotos de productos se guardan en tu Drive. Opcionalmente una IA puede dejar el fondo blanco para que se vean más profesionales. Las claves se guardan en el servidor y nunca se muestran de nuevo.</p>
+      <button class="pri" id="ia_open">Configurar IA y fotos…</button></div></div>`;
+  $('#ia_est').innerHTML = S.ia && S.ia.listo ? `<span class="badge g">IA activa</span> ${esc(S.ia.activo)}` : '<span class="badge n">IA desactivada</span> las fotos funcionan igual, sin mejora automática.';
+  $('#ia_open').onclick = iaDialog;
   $('#cf').onsubmit = async e => {
     e.preventDefault();
     const v = readForm(fields);
@@ -274,4 +281,54 @@ VIEWS.config = async main => {
     toast('Código actualizado'); $('#cc').reset();
   };
 };
+
+/* ===================== FOTOS E INTELIGENCIA ARTIFICIAL (ventana aparte) ===================== */
+async function iaDialog() {
+  const e = await act(() => call('iaEstado'));
+  if (!e) return;
+  const prov = e.proveedores;
+  const card = p => `<div class="card" style="margin:0"><h3>${esc(p.nombre)} ${p.clave ? badge('clave guardada', 'g') : badge('sin clave', 'n')}</h3>
+    ${p.imagen ? '' : '<p class="muted" style="margin-top:0">Claude no genera ni edita imágenes: la clave queda guardada para futuras funciones y por ahora solo se puede probar la conexión.</p>'}
+    <label class="fld"><span>Clave de API</span><input type="password" autocomplete="off" data-k="${p.id}" placeholder="${p.clave ? 'Guardada. Dejá vacío para conservarla' : 'Pegá la clave acá'}"></label>
+    <label class="fld" style="margin-top:.5rem"><span>Modelo</span><input data-m="${p.id}" value="${esc(p.modelo)}" placeholder="${esc(p.modeloDefault)}"></label>
+    <div class="row" style="margin-top:.6rem"><button type="button" data-test="${p.id}">Guardar y probar</button>${p.clave ? `<button type="button" class="dng" data-del="${p.id}">Borrar clave</button>` : ''}</div></div>`;
+  openModal(`<h2>Fotos e inteligencia artificial</h2>
+    <p class="muted">Versión <b>${esc(e.version)}</b>. Elegí qué servicio mejora las fotos. Algunos planes gratuitos no incluyen imágenes y otros cobran por uso: revisá las condiciones del proveedor. Para no gastar de más, se limita a <b>${e.maxDia}</b> fotos mejoradas por día.</p>
+    <label class="fld"><span>Servicio activo para mejorar fotos</span><select id="ia_act"><option value="">No usar IA</option>${prov.filter(p => p.imagen).map(p => `<option value="${p.id}" ${e.activo === p.id ? 'selected' : ''}>${esc(p.nombre)}</option>`).join('')}</select></label>
+    <div class="ia-row" style="margin:.8rem 0">${prov.map(card).join('')}</div>
+    <label class="fld"><span>Instrucción que se envía con cada foto</span><textarea id="ia_prompt" rows="4">${esc(e.prompt)}</textarea></label>
+    <div class="row" style="margin-top:.3rem"><button type="button" class="sm" id="ia_reset">Restaurar texto original</button></div>
+    <div class="foot"><button type="button" onclick="closeModal()">Cerrar</button><button class="pri" type="button" id="ia_save">Guardar</button></div>`, true);
+  const valores = () => {
+    const proveedores = {};
+    prov.forEach(p => { proveedores[p.id] = { clave: $(`[data-k="${p.id}"]`).value.trim(), modelo: $(`[data-m="${p.id}"]`).value.trim() }; });
+    return { activo: $('#ia_act').value, prompt: $('#ia_prompt').value, proveedores };
+  };
+  const refrescar = async () => { await load(); iaDialog(); VIEWS.config($('#main')); };
+  $('#ia_reset').onclick = () => { $('#ia_prompt').value = ''; toast('Al guardar se usará el texto original.'); };
+  $('#ia_save').onclick = async () => {
+    const r = await act(() => call('guardarIA', valores()));
+    if (r) { toast('Configuración de IA guardada'); await refrescar(); }
+  };
+  $('#modal').onclick = async ev => {
+    const t = ev.target.closest('[data-test],[data-del]');
+    if (!t) return;
+    if (t.dataset.del) {
+      if (!(await askConfirm('¿Borrar la clave guardada?'))) return;
+      const v = valores(); v.proveedores = { [t.dataset.del]: { borrar: true } };
+      if (v.activo === t.dataset.del) v.activo = '';
+      const r = await act(() => call('guardarIA', v));
+      if (r) { toast('Clave borrada'); await refrescar(); }
+      return;
+    }
+    t.disabled = true;
+    const id = t.dataset.test;
+    const g = await act(() => call('guardarIA', Object.assign(valores(), { activo: e.activo === id ? id : $('#ia_act').value })));
+    if (g) {
+      const p = await act(() => call('probarIA', { proveedor: id }));
+      if (p) toast(p.mensaje);
+    }
+    t.disabled = false;
+  };
+}
 </script>

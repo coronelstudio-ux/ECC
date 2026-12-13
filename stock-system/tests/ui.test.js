@@ -48,7 +48,7 @@ const STUB = `
   page.setDefaultTimeout(6000);
   const errors = [];
   page.on('pageerror', e => errors.push('pageerror: ' + e.message));
-  page.on('console', m => { if (m.type() === 'error') errors.push('console: ' + m.text()); });
+  page.on('console', m => { if (m.type() === 'error' && !/ERR_TUNNEL_CONNECTION_FAILED|ERR_NAME_NOT_RESOLVED|ERR_INTERNET_DISCONNECTED/.test(m.text())) errors.push('console: ' + m.text()); }); // las miniaturas de Drive no cargan en la prueba (sin red)
   page.on('dialog', d => d.accept(d.type() === 'prompt' ? 'motivo de prueba' : undefined));
   await page.exposeFunction('__call', (name, args) => JSON.parse(JSON.stringify(ctx[name](...args))));
   const PRINT = 'window.__printed = 0; window.print = function () { window.__printed++; };';
@@ -56,7 +56,12 @@ const STUB = `
 
   const step = async (name, fn) => { try { await fn(); console.log('  ok  ' + name); } catch (e) { console.error('FAIL  ' + name + '\n      ' + e.message.split('\n').slice(0, 6).join(' / ')); process.exitCode = 1; await page.evaluate(() => closeModal()).catch(() => {}); } };
   const shot = async n => { if (shots) { fs.mkdirSync(shots, { recursive: true }); await page.screenshot({ path: path.join(shots, n + '.png') }); } };
-  const nav = async label => { await page.click(`nav a:has-text("${label}")`); await page.waitForTimeout(200); };
+  const MAS = ['Proveedores', 'Precios y promos', 'Datos y respaldo', 'Configuración'];
+  const nav = async label => {
+    if (MAS.includes(label)) { await page.click('#nav [data-v="_mas"]'); await page.click(`#more a:has-text("${label}")`); }
+    else await page.click(`#nav a:has-text("${label}")`);
+    await page.waitForTimeout(200);
+  };
   const ventas = async tab => { await nav('Ventas'); await page.click(`#main [data-tab="${tab}"]`); await page.waitForTimeout(150); };
   const blur = () => page.evaluate(() => document.activeElement && document.activeElement.blur());
   const noError = async () => { assert.strictEqual(await page.locator('#main .card.bad').count(), 0, 'la pantalla muestra un error: ' + (await page.locator('#main .card.bad').first().textContent().catch(() => ''))); };
@@ -71,8 +76,8 @@ const STUB = `
     await page.waitForSelector('#opName');
     await page.fill('#opName', 'María'); await page.click('#opForm button');
     await page.waitForSelector('nav .op:has-text("María")');
-    assert.strictEqual(await page.locator('nav a:has-text("Vender")').count(), 0, 'Vender y Ventas ahora son una sola pantalla');
-    assert.strictEqual(await page.locator('nav a:has-text("Ventas")').count(), 1);
+    assert.strictEqual(await page.locator('#nav a:has-text("Vender")').count(), 0, 'Vender y Ventas ahora son una sola pantalla');
+    assert.strictEqual(await page.locator('#nav a:has-text("Ventas")').count(), 1);
   });
 
   await step('fechas: usa la hora del servidor aunque el dispositivo tenga otro huso', async () => {
@@ -112,7 +117,7 @@ const STUB = `
     assert.strictEqual(await page.locator('button:has-text("Cámara")').count(), 0, 'sin lectura por cámara');
     await page.fill('#q', 'TAZ'); await page.press('#q', 'Enter');
     await page.fill('#q', 'caja'); await page.waitForSelector('.sug div'); await page.press('#q', 'Enter');
-    await page.waitForSelector('#cartBox tr:has-text("Caja regalo")');
+    await page.waitForSelector('#cartBox .cl:has-text("Caja regalo")');
     await page.fill('[data-f="cant"][data-i="1"]', '2');
     assert.match(await page.textContent('#tots'), /32\.000/);
     await page.click('#padd');
@@ -140,21 +145,21 @@ const STUB = `
 
   await step('lector de códigos: escribe sin foco, Enter agrega, 3*código y código inexistente', async () => {
     await scan('CIN');
-    await page.waitForSelector('#cartBox tr:has-text("Cinta")');
+    await page.waitForSelector('#cartBox .cl:has-text("Cinta")');
     await scan('3*CIN');
     assert.strictEqual(await page.inputValue('[data-f="cant"][data-i="0"]'), '4');
     await scan('NOEXISTE99');
     await page.waitForSelector('#toast .err:has-text("No existe")');
-    assert.strictEqual(await page.locator('#cartBox tbody tr').count(), 1);
+    assert.strictEqual(await page.locator('#cartBox .cl').count(), 1);
   });
 
   await step('atajos y ventas en espera (F2, F4, F9)', async () => {
     await page.press('body', 'F4');
     await page.waitForSelector('#heldBox .chip');
-    assert.strictEqual(await page.locator('#cartBox tbody tr').count(), 0, 'el carrito quedó vacío');
+    assert.strictEqual(await page.locator('#cartBox .cl').count(), 0, 'el carrito quedó vacío');
     await scan('TAZ');
     await page.click('#heldBox [data-resume]');
-    await page.waitForSelector('#cartBox tr:has-text("Cinta")');
+    await page.waitForSelector('#cartBox .cl:has-text("Cinta")');
     assert.strictEqual(await page.locator('#heldBox .chip').count(), 1, 'la venta actual pasó a espera al retomar la otra');
     await blur(); await page.press('body', 'F2');
     assert.strictEqual(await page.evaluate(() => document.activeElement.id), 'q');
@@ -379,7 +384,7 @@ const STUB = `
 
   await step('panel, reportes, datos', async () => {
     await nav('Panel'); await page.waitForSelector('.kpi'); await noError(); await shot('10-panel');
-    await page.click('button:has-text("Nueva venta")');
+    await page.click('#main button:has-text("Nueva venta")');
     await page.waitForSelector('#q');
     await nav('Reportes'); await page.waitForSelector('#rp .kpi'); await noError(); await shot('11-reportes');
     assert.match(await page.textContent('#rp'), /Por producto/);
@@ -393,7 +398,7 @@ const STUB = `
     await page.selectOption('#f_AnchoTicket', '58');
     await page.click('#cf button.pri');
     await page.waitForSelector('#toast:has-text("Configuración guardada")');
-    await page.click('nav a:has-text("Cambiar operador")');
+    await page.click('#nav [data-v="_mas"]'); await page.click('#more a:has-text("Cambiar operador")');
     await page.click('[data-op="Pedro"]');
     await page.waitForSelector('nav .op:has-text("Pedro")');
     await ventas('nueva');
@@ -418,6 +423,125 @@ const STUB = `
     await page.waitForSelector('#i_msg:has-text("Creados: 1")');
     assert.strictEqual(prodSrv('VEL01').Costo, 3000);
     assert.strictEqual(prodSrv('TAZ').Precio, 25000);
+  });
+
+  await step('ventas: catálogo con fotos, categorías, vista en lista y toque para agregar', async () => {
+    await ventas('nueva');
+    await page.evaluate(() => { resetSale(); });
+    await page.evaluate(() => ventaNueva(document.querySelector('#vb')));
+    const total = await page.locator('#pgrid .pc').count();
+    assert.ok(total >= 4, 'hay tarjetas de producto');
+    assert.ok(await page.locator('#pgrid .pc .ph').first().isVisible());
+    await page.click('#pills [data-cat="Regalos"]');
+    const reg = await page.locator('#pgrid .pc').count();
+    assert.ok(reg > 0 && reg < total, 'el filtro por categoría reduce la grilla');
+    await page.click('#pills [data-cat=""]');
+    await page.click('#pgrid .pc:has-text("Caja regalo")');
+    await page.waitForSelector('#cartBox .cl:has-text("Caja regalo")');
+    await page.fill('#q', 'taza');
+    await page.waitForFunction(() => document.querySelectorAll('#pgrid .pc').length === 1);
+    await page.fill('#q', '');
+    await page.dispatchEvent('#q', 'input');
+    await page.click('#vista');
+    assert.ok(await page.locator('#pgrid.list').count());
+    await shot('12-ventas-lista');
+    await page.click('#vista');
+    await page.click('#clear');
+    await shot('13-ventas-catalogo');
+  });
+
+  await step('foto del producto: elegir, mejorar con IA (simulada), guardar y ver en el catálogo', async () => {
+    const PNG1 = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==', 'base64');
+    ctx.__fetch = () => ({ code: 200, body: JSON.stringify({ candidates: [{ content: { parts: [{ inlineData: { mimeType: 'image/png', data: PNG1.toString('base64') } }] } }] }) });
+    data('guardarIA', { activo: 'gemini', proveedores: { gemini: { clave: 'AIza-' + 'k'.repeat(30) } } });
+    await page.evaluate(() => load());
+    await nav('Productos');
+    await page.click('#pl button:has-text("Editar") >> nth=0');
+    await page.waitForSelector('#fotoBox');
+    assert.ok(await page.isHidden('#fh_ia'), 'sin foto nueva no se ofrece la IA');
+    await page.setInputFiles('#fh_f2', { name: 'foto.png', mimeType: 'image/png', buffer: PNG1 });
+    await page.waitForSelector('#fotoPrev img');
+    await page.waitForSelector('#fh_ia:not([hidden])');
+    await page.click('#fh_ia');
+    await page.waitForSelector('#fh_undo:not([hidden])');
+    assert.match(await page.textContent('#fh_msg'), /Quedan \d+ mejoras/);
+    await page.click('#fh_undo');
+    await page.waitForSelector('#fh_undo[hidden]', { state: 'attached' });
+    await page.click('#gsave');
+    await page.waitForSelector('#toast:has-text("Producto actualizado")');
+    const conFoto = (await A('bootstrap').data.productos).filter(p => p.Foto);
+    assert.strictEqual(conFoto.length, 1, 'se subió la foto a Drive');
+    await page.waitForSelector('#pl .thumb img', { state: 'attached' });
+    await shot('14-productos-foto');
+    ctx.__fetch = null;
+    data('guardarIA', { activo: '', proveedores: { gemini: { borrar: true } } });
+    await page.evaluate(() => load());
+  });
+
+  await step('configuración: ventana de IA con versión, claves ocultas y prueba de conexión', async () => {
+    ctx.__fetch = () => ({ code: 200, body: '{}' });
+    await nav('Configuración');
+    await page.waitForSelector('#ia_open');
+    assert.match(await page.textContent('#ia_est'), /IA desactivada/);
+    await page.click('#ia_open');
+    await page.waitForSelector('#ia_act');
+    assert.match(await page.textContent('#modal'), /Versión 2\.0\.0/);
+    assert.ok(await page.locator('#modal [data-k]').count() === 3, 'una tarjeta por proveedor');
+    assert.match(await page.textContent('#modal'), /Claude no genera ni edita imágenes/);
+    assert.strictEqual(await page.locator('#ia_act option').count(), 3, 'Claude no se ofrece como servicio de imágenes');
+    await page.fill('[data-k="gemini"]', 'AIza-' + 'q'.repeat(30));
+    await page.click('[data-test="gemini"]');
+    await page.waitForSelector('#toast:has-text("Conexión correcta")');
+    await page.selectOption('#ia_act', 'gemini');
+    await page.click('#ia_save');
+    await page.waitForSelector('#toast:has-text("Configuración de IA guardada")');
+    await page.waitForSelector('[data-k="gemini"][placeholder^="Guardada"]');
+    assert.ok(!(await page.content()).includes('AIza-qqqq'), 'la clave no vuelve a mostrarse en la página');
+    await shot('15-config-ia');
+    await page.click('#modal button:has-text("Cerrar")');
+    assert.match(await page.textContent('#ia_est'), /IA activa/);
+    data('guardarIA', { activo: '', proveedores: { gemini: { borrar: true }, anthropic: { borrar: true } } });
+    ctx.__fetch = null;
+    await page.evaluate(() => load());
+  });
+
+  await step('celular (vertical): barra inferior, carrito desplegable y sin desbordes', async () => {
+    await page.setViewportSize({ width: 390, height: 844 });
+    try {
+    await page.evaluate(() => go('ventas'));
+    await page.waitForSelector('#pgrid .pc');
+    assert.ok(await page.isVisible('#tabbar'), 'barra inferior visible');
+    assert.ok(await page.isHidden('#nav a[data-v="ventas"]'), 'el menú superior se oculta');
+    assert.ok(await page.isVisible('#cartBar'));
+    await page.click('#pgrid .pc >> nth=0');
+    await page.waitForFunction(() => /1 producto/.test(document.querySelector('#cartBar .t').textContent)).catch(async e => { throw new Error(e.message.split('\n')[0] + ' | toast=' + (await page.locator('#toast').textContent()) + ' | bar=' + (await page.locator('#cartBar').textContent()) + ' | cart=' + (await page.evaluate(() => JSON.stringify(S.cart)))); });
+    assert.ok(await page.evaluate(() => document.querySelector('#cartp').getBoundingClientRect().top >= window.innerHeight), 'el carrito está fuera de pantalla hasta abrirlo');
+    await shot('16-celular-ventas');
+    await page.click('#cartOpen');
+    await page.waitForSelector('#cartp.open #cobrar');
+    await page.waitForTimeout(350);
+    await shot('17-celular-carrito');
+    await page.click('#cartClose');
+    await page.waitForFunction(() => document.querySelector('#cartp').getBoundingClientRect().top >= window.innerHeight);
+    await page.evaluate(() => { resetSale(); ventaNueva(document.querySelector('#vb')); });
+    const ancho = await page.evaluate(() => document.documentElement.scrollWidth);
+    assert.ok(ancho <= 392, 'sin desplazamiento horizontal (ancho ' + ancho + ')');
+    await page.click('#tabbar [data-v="_mas"]');
+    await page.waitForSelector('#more.on a:has-text("Configuración")');
+    await shot('18-celular-mas');
+    await page.click('#more a:has-text("Productos")').catch(() => {});
+    await page.evaluate(() => document.querySelector('#more').classList.remove('on'));
+    await page.click('#tabbar [data-v="productos"]');
+    await page.waitForSelector('#p_new');
+    await page.click('#p_new');
+    await page.waitForSelector('#fh_cam');
+    assert.ok(await page.isVisible('#fh_cam'), 'botón de cámara disponible en el celular');
+    assert.ok((await page.getAttribute('#fh_f1', 'capture')) === 'environment', 'abre la cámara trasera');
+    await shot('19-celular-nuevo-producto');
+    await page.evaluate(() => closeModal());
+    const ancho2 = await page.evaluate(() => document.documentElement.scrollWidth);
+    assert.ok(ancho2 <= 392, 'productos sin desborde horizontal (ancho ' + ancho2 + ')');
+    } finally { await page.setViewportSize({ width: 1280, height: 900 }); }
   });
 
   await step('sesión vencida vuelve al login', async () => {
