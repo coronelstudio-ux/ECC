@@ -13,7 +13,8 @@ const root = path.join(__dirname, '..');
 const FILES = ['Index', 'Styles', 'ClientCore', 'ClientSales', 'ClientStock', 'ClientAdmin'];
 
 function normalize(text) {
-  const lines = String(text).replace(/\r\n?/g, '\n').split('\n').map(l => l.replace(/\s+$/, ''));
+  // Apps Script quita los comentarios /* … */ y evalúa los <?!= … ?> al servir los archivos: se ignoran en la comparación.
+  const lines = String(text).replace(/\r\n?/g, '\n').split('\n').map(l => l.replace(/\/\*.*?\*\//g, '').replace(/<\?.*?\?>/g, '').replace(/\s+$/, ''));
   while (lines.length && lines[lines.length - 1] === '') lines.pop();
   return lines;
 }

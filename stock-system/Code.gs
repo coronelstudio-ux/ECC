@@ -1460,7 +1460,7 @@ function fnv1a_(str) {
   return h.toString(36);
 }
 function lineasNormalizadas_(text) {
-  const lines = String(text).replace(/\r\n?/g, '\n').split('\n').map(function (l) { return l.replace(/\s+$/, ''); });
+  const lines = String(text).replace(/\r\n?/g, '\n').split('\n').map(function (l) { return l.replace(/\/\*.*?\*\//g, '').replace(/<\?.*?\?>/g, '').replace(/\s+$/, ''); });
   while (lines.length && lines[lines.length - 1] === '') lines.pop();
   return lines;
 }

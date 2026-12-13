@@ -524,6 +524,8 @@ test('verificarInstalacion: detecta archivos incompletos, distintos o faltantes'
   assert.match(ctx.verificarInstalacion(), /Instalación correcta/);
   ctx.__html = { ClientStock: real('ClientStock').replace(/\n/g, '\r\n') };
   assert.match(ctx.verificarInstalacion(), /Instalación correcta/, 'los saltos de línea de Windows no cuentan');
+  ctx.__html = { ClientCore: real('ClientCore').replace(/\/\* .*? \*\//g, ''), Index: real('Index').replace(/<\?!= include\('(\w+)'\) \?>/g, '') };
+  assert.match(ctx.verificarInstalacion(), /Instalación correcta/, 'Apps Script quita comentarios y evalúa include: no son diferencias');
   const lines = real('ClientStock').split('\n');
   lines[69] = lines[69].replace('(', '{');
   ctx.__html = { ClientStock: lines.join('\n') };
