@@ -1,0 +1,344 @@
+<script>
+'use strict';
+(window.CS_FILES = window.CS_FILES || []).push('ClientAdmin');
+
+/* ===================== CLIENTES / PROVEEDORES ===================== */
+function crudView(main, o) {
+  const F = S.tab['crud' + o.tabla] || (S.tab['crud' + o.tabla] = { q: '', inact: false });
+  main.innerHTML = `<div class="top"><h2>${o.title}</h2><button class="pri" id="cr_new">+ ${o.nuevo}</button></div>
+    <div class="row" style="margin-bottom:.6rem"><input id="cr_q" class="grow" placeholder="Buscar" value="${esc(F.q)}"><label class="row"><input type="checkbox" id="cr_in" ${F.inact ? 'checked' : ''}> ver inactivos</label></div><div id="cr_l"></div>`;
+  const items = () => listOf(o.tabla);
+  const draw = () => {
+    const t = F.q.toLowerCase();
+    const rows = items().filter(x => (F.inact || x.Activo !== 'NO') && (!t || Object.keys(x).some(k => String(x[k]).toLowerCase().includes(t))));
+    $('#cr_l').innerHTML = table(o.cols.map(c => ({ h: c[1], r: !!c[2], f: x => c[2] ? c[2](x[c[0]]) : esc(x[c[0]]) })).concat([{ h: '', nw: 1, f: x =>
+      `<button class="sm" onclick="${oc('editarContacto', o.tabla, x.ID)}">Editar</button> ` + (x.ID === 'CLI-0000' ? '' : `<button class="sm ${x.Activo === 'NO' ? '' : 'dng'}" onclick="${oc('toggleContacto', o.tabla, x.ID)}">${x.Activo === 'NO' ? 'Activar' : 'Baja'}</button>`) }]),
+      rows, { empty: 'Sin registros.', rowCls: x => x.Activo === 'NO' ? 'off' : '' });
+  };
+  $('#cr_q').oninput = e => { F.q = e.target.value; draw(); };
+  $('#cr_in').onchange = e => { F.inact = e.target.checked; draw(); };
+  $('#cr_new').onclick = () => editarContacto(o.tabla, null);
+  draw();
+}
+const listOf = t => t === 'Clientes' ? S.clientes : t === 'Servicios' ? S.servicios : S.provs;
+const CONTACT = {
+  Servicios: {
+    title: 'Trabajos frecuentes (mano de obra)', nuevo: 'Nuevo trabajo', tabla: 'Servicios',
+    cols: [['Nombre', 'Trabajo'], ['Precio', 'Mano de obra sugerida', gs]],
+    fields: () => [{ k: 'Nombre', label: 'Trabajo (ej.: Cambio de pantalla)', full: true }, { k: 'Precio', label: 'Mano de obra sugerida (Gs.)', type: 'number', min: 0, def: 0 }]
+  },
+  Clientes: {
+    title: 'Clientes', nuevo: 'Nuevo cliente', tabla: 'Clientes',
+    cols: [['Nombre', 'Nombre'], ['RUC', 'RUC / CI'], ['Telefono', 'Teléfono'], ['Direccion', 'Dirección'], ['Lista', 'Lista de precios']],
+    fields: () => [{ k: 'Nombre', label: 'Nombre o razón social', full: true }, { k: 'RUC', label: 'RUC / CI' }, { k: 'Telefono', label: 'Teléfono' }, { k: 'Email', label: 'Email', type: 'email' },
+      { k: 'Direccion', label: 'Dirección', full: true }, { k: 'Lista', label: 'Lista de precios', options: S.listas.map(l => l.Nombre), def: 'Minorista' }]
+  },
+  Proveedores: {
+    title: 'Proveedores', nuevo: 'Nuevo proveedor', tabla: 'Proveedores',
+    cols: [['Nombre', 'Nombre'], ['RUC', 'RUC'], ['Contacto', 'Contacto'], ['Telefono', 'Teléfono'], ['Email', 'Email']],
+    fields: () => [{ k: 'Nombre', label: 'Nombre o razón social', full: true }, { k: 'RUC', label: 'RUC' }, { k: 'Contacto', label: 'Persona de contacto' }, { k: 'Telefono', label: 'Teléfono' },
+      { k: 'Email', label: 'Email', type: 'email' }, { k: 'Direccion', label: 'Dirección', full: true }]
+  }
+};
+VIEWS.clientes = main => crudView(main, CONTACT.Clientes);
+VIEWS.proveedores = main => crudView(main, CONTACT.Proveedores);
+VIEWS.servicios = main => crudView(main, CONTACT.Servicios);
+function editarContacto(tabla, id) {
+  const def = CONTACT[tabla];
+  const list = listOf(tabla);
+  const ex = id ? list.find(x => x.ID === id) : null;
+  openForm(ex ? 'Editar' : def.nuevo, def.fields(), ex || {}, async o => {
+    if (ex) o.ID = ex.ID;
+    await call('guardar', { tabla, data: o });
+    await load(); toast('Guardado'); go(S.view);
+  });
+}
+async function toggleContacto(tabla, id) {
+  const list = listOf(tabla);
+  const x = list.find(r => r.ID === id);
+  if (x.Activo !== 'NO' && !(await askConfirm(`¿Dar de baja a "${x.Nombre}"?`))) return;
+  if (!(await act(() => call('eliminar', { tabla, key: { ID: id }, activo: x.Activo === 'NO' ? 'SI' : 'NO' })))) return;
+  await load(); go(S.view);
+}
+
+/* ===================== PRECIOS Y PROMOCIONES ===================== */
+VIEWS.promos = async main => {
+  const pr = S.promos, ls = S.listas, pl = S.preciosLista;
+  main.innerHTML = `<div class="top"><h2>Precios y promociones</h2></div>
+  <div class="card"><div class="top"><h3 style="margin:0;flex:1">Promociones y descuentos</h3><button class="pri" onclick="editarPromo(null)">+ Nueva promoción</button></div>
+    ${table([{ h: 'Nombre', f: r => esc(r.Nombre) }, { h: 'Aplica a', f: r => r.Alcance === 'Todo' ? 'Todos los productos' : esc(r.Alcance + ': ' + (r.Alcance === 'Producto' ? ((byCode(r.Valor) || {}).Nombre || r.Valor) : r.Valor)) },
+      { h: 'Beneficio', f: r => N(r.Lleva) > 0 ? `Lleva ${r.Lleva}, paga ${r.Paga}` : `${r.Porcentaje}% de descuento` }, { h: 'Mín. cant.', r: 1, f: r => qty(r.MinCant) },
+      { h: 'Vigencia', f: r => esc((r.Desde || '…') + ' → ' + (r.Hasta || '…')) }, { h: 'Estado', f: r => badge(r.Activa === 'SI' ? 'activa' : 'pausada', r.Activa === 'SI' ? 'g' : 'y') },
+      { h: '', nw: 1, f: r => `<button class="sm" onclick="${oc('editarPromo', r.ID)}">Editar</button> <button class="sm dng" onclick="${oc('borrar', 'Promociones', { ID: r.ID })}">Eliminar</button>` }], pr, { empty: 'Sin promociones. El mejor descuento aplicable se aplica solo en la venta.' })}</div>
+  <div class="grid g2"><div class="card"><div class="top"><h3 style="margin:0;flex:1">Listas de precios</h3><button class="pri" onclick="editarLista(null)">+ Nueva lista</button></div>
+    <p class="muted">El porcentaje ajusta el precio base: −15 para mayorista, +10 para recargo. Se asigna por cliente.</p>
+    ${table([{ h: 'Lista', f: r => esc(r.Nombre) }, { h: '% sobre precio base', r: 1, f: r => (N(r.Porcentaje) > 0 ? '+' : '') + r.Porcentaje + '%' },
+      { h: '', nw: 1, f: r => `<button class="sm" onclick="${oc('editarLista', r.Nombre)}">Editar</button> ` + (r.Nombre === 'Minorista' ? '' : `<button class="sm dng" onclick="${oc('borrar', 'ListasPrecios', { Nombre: r.Nombre })}">Eliminar</button>`) }], ls)}</div>
+  <div class="card"><div class="top"><h3 style="margin:0;flex:1">Precios especiales por lista</h3><button class="pri" onclick="editarPrecioLista()">+ Precio</button></div>
+    <p class="muted">Un precio fijo para un producto en una lista (reemplaza al porcentaje).</p>
+    ${table([{ h: 'Lista', f: r => esc(r.Lista) }, { h: 'Producto', f: r => esc((byCode(r.Codigo) || {}).Nombre || r.Codigo) }, { h: 'Precio', r: 1, f: r => gs(r.Precio) },
+      { h: '', f: r => `<button class="sm dng" onclick="${oc('borrar', 'PreciosLista', { Lista: r.Lista, Codigo: r.Codigo })}">Quitar</button>` }], pl, { empty: 'Sin precios especiales.' })}</div></div>`;
+};
+async function borrar(tabla, key) {
+  if (!(await askConfirm('¿Eliminar este registro?'))) return;
+  if (!(await act(() => call('eliminar', { tabla, key })))) return;
+  await load(); go('promos');
+}
+function editarPromo(id) {
+  const ex = id ? S.promos.find(p => p.ID === id) : null;
+  openForm(ex ? 'Editar promoción' : 'Nueva promoción', [
+    { k: 'Nombre', label: 'Nombre', full: true },
+    { k: 'Alcance', label: 'Aplica a', options: [{ v: 'Todo', l: 'Todos los productos' }, { v: 'Categoria', l: 'Una categoría' }, { v: 'Producto', l: 'Un producto' }], def: 'Todo' },
+    { k: 'Valor', label: 'Categoría o producto (código)', list: 'dl-prods' },
+    { k: 'Porcentaje', label: '% de descuento', type: 'number', min: 0, def: 0 },
+    { k: 'Lleva', label: 'Lleva (ej. 2 en 2x1)', type: 'number', min: 0, def: 0 }, { k: 'Paga', label: 'Paga (ej. 1 en 2x1)', type: 'number', min: 0, def: 0 },
+    { k: 'MinCant', label: 'Cantidad mínima', type: 'number', min: 0, step: 'any', def: 0 },
+    { k: 'Desde', label: 'Desde', type: 'date' }, { k: 'Hasta', label: 'Hasta', type: 'date' },
+    { k: 'Activa', label: 'Estado', options: [{ v: 'SI', l: 'Activa' }, { v: 'NO', l: 'Pausada' }], def: 'SI' }
+  ], ex || {}, async o => {
+    if (ex) o.ID = ex.ID;
+    if (o.Alcance === 'Producto') { const p = resolveProd(o.Valor); if (!p) throw new Error('Elegí un producto válido.'); o.Valor = p.Codigo; }
+    if (o.Alcance === 'Todo') o.Valor = '';
+    ['Porcentaje', 'Lleva', 'Paga', 'MinCant'].forEach(k => { if (o[k] === '') o[k] = 0; });
+    await call('guardar', { tabla: 'Promociones', data: o });
+    await load(); toast('Promoción guardada'); go('promos');
+  }, { wide: true, intro: '<p class="muted">Usá "% de descuento" <i>o</i> "Lleva / Paga" (2x1: lleva 2, paga 1). Si hay varias promociones aplicables, se usa la más conveniente.</p>' });
+}
+function editarLista(nombre) {
+  const ex = nombre ? S.listas.find(l => l.Nombre === nombre) : null;
+  openForm(ex ? 'Editar lista' : 'Nueva lista de precios', [
+    { k: 'Nombre', label: 'Nombre', ro: !!ex }, { k: 'Porcentaje', label: '% sobre el precio base (negativo = descuento)', type: 'number', step: 'any', def: 0 }
+  ], ex || {}, async o => {
+    if (ex) o.Nombre = ex.Nombre;
+    if (o.Porcentaje === '') o.Porcentaje = 0;
+    await call('guardar', { tabla: 'ListasPrecios', data: o });
+    await load(); toast('Lista guardada'); go('promos');
+  });
+}
+function editarPrecioLista() {
+  openForm('Precio especial', [
+    { k: 'Lista', label: 'Lista', options: S.listas.map(l => l.Nombre) },
+    { k: 'Codigo', label: 'Producto', list: 'dl-prods' }, { k: 'Precio', label: 'Precio (IVA incl.)', type: 'number', min: 0 }
+  ], {}, async o => {
+    const p = resolveProd(o.Codigo);
+    if (!p) throw new Error('Elegí un producto válido.');
+    o.Codigo = p.Codigo;
+    await call('guardar', { tabla: 'PreciosLista', data: o });
+    await load(); toast('Precio guardado'); go('promos');
+  });
+}
+
+/* ===================== REPORTES ===================== */
+function exportRows(name, cols, rows) { download(name + '.csv', toCSV(cols, rows)); }
+VIEWS.reportes = async main => {
+  const f = S.tab.repF || (S.tab.repF = { desde: daysAgo(29), hasta: today() });
+  main.innerHTML = `<div class="top"><h2>Reportes de ventas</h2></div>
+    <div class="row" style="margin-bottom:.8rem"><label class="fld"><span>Desde</span><input type="date" id="r_d" value="${f.desde}"></label><label class="fld"><span>Hasta</span><input type="date" id="r_h" value="${f.hasta}"></label>
+    <button class="pri" id="r_go">Ver</button><button data-p="0">Hoy</button><button data-p="6">7 días</button><button data-p="29">30 días</button><button data-p="mes">Este mes</button></div><div id="rp"></div>`;
+  const run = async () => {
+    f.desde = $('#r_d').value; f.hasta = $('#r_h').value;
+    $('#rp').innerHTML = '<p class="muted">Calculando…</p>';
+    const r = await act(() => call('reporte', f));
+    if (!r) return;
+    const t = r.totales;
+    const kpi = (l, v, c) => `<div class="card kpi"><div class="l">${l}</div><div class="v ${c || ''}">${v}</div></div>`;
+    const maxDia = Math.max(1, ...r.porDia.map(d => d.total));
+    const pct = t.ventas ? Math.round(t.margen / t.ventas * 1000) / 10 : 0;
+    $('#rp').innerHTML = `<div class="grid g4">${kpi('Ventas netas', money(t.ventas))}${kpi('Tickets', t.tickets + (t.tickets ? ' · prom. ' + gs(t.ventas / t.tickets) : ''))}${kpi('Ganancia bruta', money(t.margen), 'okc')}${kpi('Margen', pct + ' %')}
+      ${kpi('IVA incluido', money(t.iva))}${kpi('Descuentos dados', money(t.descuentos))}${kpi('Devoluciones', money(t.devoluciones), t.devoluciones ? 'warnc' : '')}${kpi('Costo de lo vendido', money(t.costo))}</div>
+      <p class="muted">Ventas netas = sin tickets anulados y descontando devoluciones. Ganancia = venta neta − costo (ambos con IVA incluido).</p>
+      <div class="card"><div class="top"><h3 style="margin:0;flex:1">Por día</h3><button class="sm" id="x_dia">CSV</button></div>
+      ${table([{ h: 'Fecha', f: d => esc(d.fecha) }, { h: 'Tickets', r: 1, f: d => d.tickets }, { h: 'Ventas', r: 1, f: d => gs(d.total) }, { h: 'Ganancia', r: 1, f: d => gs(d.margen) }, { h: '', f: d => `<div class="hbar"><i style="width:${d.total / maxDia * 100}%"></i></div>` }], r.porDia, { empty: 'Sin ventas en el período.', max: '320px' })}</div>
+      <div class="grid g2"><div class="card"><div class="top"><h3 style="margin:0;flex:1">Por producto</h3><button class="sm" id="x_prod">CSV</button></div>
+      ${table([{ h: 'Producto', f: d => esc(d.producto) }, { h: 'Cant.', r: 1, f: d => qty(d.cant) }, { h: 'Ventas', r: 1, f: d => gs(d.total) }, { h: 'Ganancia', r: 1, f: d => gs(d.margen) }], r.porProducto, { max: '380px', empty: 'Sin datos' })}</div>
+      <div><div class="card"><h3>Por categoría</h3>${table([{ h: 'Categoría', f: d => esc(d.categoria) }, { h: 'Ventas', r: 1, f: d => gs(d.total) }, { h: 'Ganancia', r: 1, f: d => gs(d.margen) }], r.porCategoria, { empty: 'Sin datos' })}</div>
+      <div class="card"><h3>Por método de cobro</h3>${table([{ h: 'Método', f: d => esc(d.metodo) }, { h: 'Cobrado (neto)', r: 1, f: d => gs(d.total) }], r.porMetodo, { empty: 'Sin cobros' })}</div></div></div>
+      <div class="card"><div class="top"><h3 style="margin:0;flex:1">Por cliente</h3><button class="sm" id="x_cli">CSV</button></div>
+      ${table([{ h: 'Cliente', f: d => esc(d.cliente) }, { h: 'Tickets', r: 1, f: d => d.tickets }, { h: 'Ventas', r: 1, f: d => gs(d.total) }, { h: 'Ganancia', r: 1, f: d => gs(d.margen) }], r.porCliente, { max: '320px', empty: 'Sin datos' })}</div>`;
+    const bind = (id, name, cols, rows) => { const b = $(id); if (b) b.onclick = () => exportRows(name, cols, rows); };
+    bind('#x_dia', 'ventas-por-dia', ['Fecha', 'Tickets', 'Ventas', 'Ganancia'], r.porDia.map(d => [d.fecha, d.tickets, d.total, d.margen]));
+    bind('#x_prod', 'ventas-por-producto', ['Codigo', 'Producto', 'Cantidad', 'Ventas', 'Ganancia'], r.porProducto.map(d => [d.codigo, d.producto, d.cant, d.total, d.margen]));
+    bind('#x_cli', 'ventas-por-cliente', ['Cliente', 'Tickets', 'Ventas', 'Ganancia'], r.porCliente.map(d => [d.cliente, d.tickets, d.total, d.margen]));
+  };
+  $('#r_go').onclick = run;
+  $$('[data-p]', main).forEach(b => b.onclick = () => {
+    const p = b.dataset.p;
+    $('#r_d').value = p === 'mes' ? today().slice(0, 8) + '01' : daysAgo(N(p));
+    $('#r_h').value = today();
+    run();
+  });
+  run();
+};
+
+/* ===================== DATOS Y RESPALDO ===================== */
+const EXPORTABLES = ['Productos', 'Clientes', 'Proveedores', 'Ventas', 'DetalleVentas', 'Cobros', 'Compras', 'DetalleCompras', 'Movimientos', 'Ajustes', 'Devoluciones', 'Ordenes', 'DetalleOrdenes', 'Transformaciones'];
+const IMPORT_COLS = {
+  Productos: ['Codigo', 'CodigoBarras', 'Nombre', 'Categoria', 'Unidad', 'Tipo', 'ProveedorID', 'Costo', 'Precio', 'IVA', 'StockMin'],
+  Clientes: ['ID', 'Nombre', 'RUC', 'Telefono', 'Direccion', 'Email', 'Lista'],
+  Proveedores: ['ID', 'Nombre', 'RUC', 'Telefono', 'Email', 'Direccion', 'Contacto']
+};
+const NUM_COLS = ['Costo', 'Precio', 'IVA', 'StockMin'];
+const normH = s => String(s).normalize('NFD').replace(/[̀-ͯ]/g, '').replace(/[^a-z0-9]/gi, '').toLowerCase();
+function numCSV(v) {
+  v = String(v).trim().replace(/\s/g, '').replace(/[^\d.,-]/g, '');
+  if (v === '') return '';
+  if (/,/.test(v)) v = v.replace(/\./g, '').replace(',', '.');
+  else if (/^-?\d{1,3}(\.\d{3})+$/.test(v)) v = v.replace(/\./g, '');
+  return Number(v) || 0;
+}
+VIEWS.datos = async main => {
+  let bk = {};
+  try { bk = await call('respaldoDiario', {}); } catch (e) { bk = {}; }
+  const imp = S.tab.imp || (S.tab.imp = { tabla: 'Productos', filas: null });
+  main.innerHTML = `<div class="top"><h2>Datos y respaldo</h2></div><div class="grid g2">
+  <div class="card"><h3>Exportar a CSV (Excel)</h3><p class="muted">Se descarga el contenido completo de la tabla elegida.</p>
+    <div class="row">${EXPORTABLES.map(t => `<button class="sm" data-ex="${t}">${t}</button>`).join('')}</div></div>
+  <div class="card"><h3>Importar desde CSV</h3>
+    <p class="muted">Para cargar productos, clientes o proveedores en lote. Si el código ya existe se actualiza. El stock no se importa: cargalo con una compra o un ajuste "Stock inicial".</p>
+    <div class="row"><select id="i_t">${Object.keys(IMPORT_COLS).map(t => `<option ${t === imp.tabla ? 'selected' : ''}>${t}</option>`).join('')}</select><button class="sm" id="i_tpl">Descargar plantilla</button></div>
+    <div class="row" style="margin-top:.6rem"><input type="file" id="i_f" accept=".csv,text/csv"><button class="pri" id="i_go" disabled>Importar</button></div><p id="i_msg" class="muted"></p></div>
+  <div class="card"><h3>Respaldo</h3>
+    <p>Último respaldo: <b>${esc(S.cfg.UltimoRespaldo || 'nunca')}</b><br>Respaldo diario automático: <b>${bk.activo ? 'activado' : 'desactivado'}</b></p>
+    <div class="row"><button class="pri" id="b_now">Respaldar ahora</button>${bk.activo ? '' : '<button id="b_auto">Activar respaldo diario</button>'}</div>
+    <p class="muted">Se guarda una copia de la hoja en tu Drive, en la carpeta "Respaldos Control de Stock" (se conservan las últimas 30).</p></div></div>`;
+  $$('[data-ex]').forEach(b => b.onclick = async () => {
+    const r = await act(() => call('exportar', { tabla: b.dataset.ex }));
+    if (r) { download(b.dataset.ex + '-' + today() + '.csv', toCSV(r.cols, r.rows)); }
+  });
+  $('#i_t').onchange = e => { imp.tabla = e.target.value; imp.filas = null; $('#i_go').disabled = true; $('#i_msg').textContent = ''; $('#i_f').value = ''; };
+  $('#i_tpl').onclick = () => download('plantilla-' + imp.tabla + '.csv', toCSV(IMPORT_COLS[imp.tabla], imp.tabla === 'Productos' ? [['TAZ01', '7890000000012', 'Taza de cerámica', 'Cocina', 'Unidad', 'Reventa', '', 10000, 22000, 10, 5]] : []));
+  $('#i_f').onchange = e => {
+    const file = e.target.files[0];
+    if (!file) return;
+    const rd = new FileReader();
+    rd.onload = () => {
+      const rows = parseCSV(String(rd.result));
+      if (rows.length < 2) { $('#i_msg').textContent = 'El archivo no tiene filas.'; return; }
+      const cols = IMPORT_COLS[imp.tabla], map = {};
+      cols.forEach(c => { map[normH(c)] = c; });
+      Object.assign(map, { codigo: 'Codigo', cod: 'Codigo', codbarras: 'CodigoBarras', barras: 'CodigoBarras', nombre: 'Nombre', producto: 'Nombre', descripcion: 'Nombre', categoria: 'Categoria', precio: 'Precio', costo: 'Costo', ruc: 'RUC', telefono: 'Telefono', direccion: 'Direccion', stockminimo: 'StockMin', minimo: 'StockMin' });
+      const head = rows[0].map(h => map[normH(h)] || null);
+      const ok = head.filter(Boolean);
+      if (!ok.length || ok.indexOf('Nombre') < 0) { $('#i_msg').innerHTML = '<span class="bad">No se reconocen las columnas. Descargá la plantilla y usá esos encabezados (debe existir "Nombre").</span>'; return; }
+      imp.filas = rows.slice(1).map(r => { const o = {}; head.forEach((c, i) => { if (c) o[c] = NUM_COLS.indexOf(c) >= 0 ? numCSV(r[i] === undefined ? '' : r[i]) : String(r[i] === undefined ? '' : r[i]).trim().replace(/^'(?=[=+\-@])/, ''); }); return o; });
+      $('#i_msg').textContent = `${imp.filas.length} filas listas. Columnas reconocidas: ${ok.join(', ')}.`;
+      $('#i_go').disabled = false;
+    };
+    rd.readAsText(file);
+  };
+  $('#i_go').onclick = async () => {
+    if (!imp.filas) return;
+    $('#i_go').disabled = true;
+    const r = await act(() => call('importar', { tabla: imp.tabla, filas: imp.filas }));
+    if (!r) { $('#i_go').disabled = false; return; }
+    await load();
+    $('#i_msg').innerHTML = `<b class="okc">Creados: ${r.creados} · Actualizados: ${r.actualizados}</b>` + (r.errores.length ? `<br><span class="bad">${r.errores.slice(0, 8).map(esc).join('<br>')}${r.errores.length > 8 ? '<br>…' : ''}</span>` : '');
+    imp.filas = null; $('#i_f').value = '';
+  };
+  $('#b_now').onclick = async () => {
+    $('#b_now').disabled = true;
+    const r = await act(() => call('respaldar'));
+    if (r) { await load(); toast('Respaldo creado en Drive'); VIEWS.datos(main); } else $('#b_now').disabled = false;
+  };
+  if ($('#b_auto')) $('#b_auto').onclick = async () => {
+    const r = await act(() => call('respaldoDiario', { activar: true }));
+    if (r) { toast(r.mensaje); VIEWS.datos(main); }
+  };
+};
+
+/* ===================== CONFIGURACIÓN ===================== */
+VIEWS.config = async main => {
+  const fields = [
+    { k: 'Negocio', label: 'Nombre del negocio' }, { k: 'RUC', label: 'RUC' }, { k: 'Telefono', label: 'Teléfono' }, { k: 'Direccion', label: 'Dirección' },
+    { k: 'Moneda', label: 'Moneda (texto en tickets)' }, { k: 'PrefijoTicket', label: 'Prefijo de numeración (ej. 001-001-)' },
+    { k: 'MetodosPago', label: 'Métodos de cobro (separados por coma)', full: true },
+    { k: 'PieTicket', label: 'Pie del ticket', type: 'textarea', full: true },
+    { k: 'StockNegativo', label: '¿Permitir vender sin stock?', options: [{ v: 'NO', l: 'No' }, { v: 'SI', l: 'Sí' }] },
+    { k: 'DiasCobertura', label: 'Días de cobertura para reposición', type: 'number', min: 1 },
+    { k: 'AutoImprimir', label: 'Imprimir ticket automáticamente', options: [{ v: 'NO', l: 'No' }, { v: 'SI', l: 'Sí' }] },
+    { k: 'AnchoTicket', label: 'Ancho del papel del ticket', options: [{ v: '80', l: '80 mm' }, { v: '58', l: '58 mm' }] },
+    { k: 'Operadores', label: 'Nombres de quienes operan (separados por coma)', full: true },
+    { k: 'MargenSugerido', label: 'Margen sugerido al cargar productos (%)', type: 'number', min: 0 },
+    { k: 'IVAManoObra', label: 'IVA de la mano de obra', options: [{ v: 10, l: '10 %' }, { v: 5, l: '5 %' }, { v: 0, l: 'Exento' }], def: 10 },
+    { k: 'Garantia', label: 'Texto de garantía (se imprime en los servicios)', full: true }
+  ];
+  main.innerHTML = `<div class="top"><h2>Configuración</h2></div><div class="grid g2">
+    <div class="card"><h3>Negocio y ticket</h3><form id="cf">${formHTML(fields, S.cfg)}<div class="foot" style="display:flex;justify-content:flex-end;margin-top:.8rem"><button class="pri">Guardar</button></div></form></div>
+    <div class="card"><h3>Código de acceso</h3><form id="cc"><div class="form">
+      <label class="fld"><span>Código actual</span><input type="password" id="cc_a" autocomplete="off"></label>
+      <label class="fld"><span>Código nuevo (mín. 6)</span><input type="password" id="cc_n" autocomplete="off"></label>
+      <label class="fld"><span>Repetir código nuevo</span><input type="password" id="cc_r" autocomplete="off"></label></div>
+      <div style="display:flex;justify-content:flex-end;margin-top:.8rem"><button class="pri">Cambiar código</button></div></form>
+      <p class="muted">La sesión dura 6 horas. Tras 5 intentos fallidos el acceso se bloquea unos minutos, y cada tanda bloquea más tiempo.</p></div>
+    <div class="card"><h3>Fotos e inteligencia artificial</h3>
+      <p class="muted" style="margin-top:0">Versión del sistema: <b>${esc((S.ia && S.ia.version) || '')}</b></p>
+      <p id="ia_est"></p>
+      <p class="muted">Las fotos de productos se guardan en tu Drive. Opcionalmente una IA puede dejar el fondo blanco para que se vean más profesionales. Las claves se guardan en el servidor y nunca se muestran de nuevo.</p>
+      <button class="pri" id="ia_open">Configurar IA y fotos…</button></div></div>`;
+  $('#ia_est').innerHTML = S.ia && S.ia.listo ? `<span class="badge g">IA activa</span> ${esc(S.ia.activo)}` : '<span class="badge n">IA desactivada</span> las fotos funcionan igual, sin mejora automática.';
+  $('#ia_open').onclick = iaDialog;
+  $('#cf').onsubmit = async e => {
+    e.preventDefault();
+    const v = readForm(fields);
+    if (!String(v.MetodosPago).split(',').map(s => s.trim()).includes('Efectivo')) return toast('Los métodos de cobro deben incluir "Efectivo".', true);
+    if (!(await act(() => call('guardarConfig', { valores: v })))) return;
+    await load(); drawNav(); toast('Configuración guardada');
+  };
+  $('#cc').onsubmit = async e => {
+    e.preventDefault();
+    if ($('#cc_n').value !== $('#cc_r').value) return toast('Los códigos nuevos no coinciden.', true);
+    if (!(await act(() => call('cambiarCodigo', { actual: $('#cc_a').value, nuevo: $('#cc_n').value })))) return;
+    toast('Código actualizado'); $('#cc').reset();
+  };
+};
+
+/* ===================== FOTOS E INTELIGENCIA ARTIFICIAL (ventana aparte) ===================== */
+async function iaDialog() {
+  const e = await act(() => call('iaEstado'));
+  if (!e) return;
+  const prov = e.proveedores;
+  const card = p => `<div class="card" style="margin:0"><h3>${esc(p.nombre)} ${p.clave ? badge('clave guardada', 'g') : badge('sin clave', 'n')}</h3>
+    ${p.imagen ? '' : '<p class="muted" style="margin-top:0">Claude no genera ni edita imágenes: la clave queda guardada para futuras funciones y por ahora solo se puede probar la conexión.</p>'}
+    <label class="fld"><span>Clave de API</span><input type="password" autocomplete="off" data-k="${p.id}" placeholder="${p.clave ? 'Guardada. Dejá vacío para conservarla' : 'Pegá la clave acá'}"></label>
+    <label class="fld" style="margin-top:.5rem"><span>Modelo</span><input data-m="${p.id}" value="${esc(p.modelo)}" placeholder="${esc(p.modeloDefault)}"></label>
+    <div class="row" style="margin-top:.6rem"><button type="button" data-test="${p.id}">Guardar y probar</button>${p.clave ? `<button type="button" class="dng" data-del="${p.id}">Borrar clave</button>` : ''}</div></div>`;
+  openModal(`<h2>Fotos e inteligencia artificial</h2>
+    <p class="muted">Versión <b>${esc(e.version)}</b>. Elegí qué servicio mejora las fotos. Algunos planes gratuitos no incluyen imágenes y otros cobran por uso: revisá las condiciones del proveedor. Para no gastar de más, se limita a <b>${e.maxDia}</b> fotos mejoradas por día.</p>
+    <label class="fld"><span>Servicio activo para mejorar fotos</span><select id="ia_act"><option value="">No usar IA</option>${prov.filter(p => p.imagen).map(p => `<option value="${p.id}" ${e.activo === p.id ? 'selected' : ''}>${esc(p.nombre)}</option>`).join('')}</select></label>
+    <div class="ia-row" style="margin:.8rem 0">${prov.map(card).join('')}</div>
+    <label class="fld"><span>Instrucción que se envía con cada foto</span><textarea id="ia_prompt" rows="4">${esc(e.prompt)}</textarea></label>
+    <div class="row" style="margin-top:.3rem"><button type="button" class="sm" id="ia_reset">Restaurar texto original</button></div>
+    <div class="foot"><button type="button" onclick="closeModal()">Cerrar</button><button class="pri" type="button" id="ia_save">Guardar</button></div>`, true);
+  const valores = () => {
+    const proveedores = {};
+    prov.forEach(p => { proveedores[p.id] = { clave: $(`[data-k="${p.id}"]`).value.trim(), modelo: $(`[data-m="${p.id}"]`).value.trim() }; });
+    return { activo: $('#ia_act').value, prompt: $('#ia_prompt').value, proveedores };
+  };
+  const refrescar = async () => { await load(); iaDialog(); VIEWS.config($('#main')); };
+  $('#ia_reset').onclick = () => { $('#ia_prompt').value = ''; toast('Al guardar se usará el texto original.'); };
+  $('#ia_save').onclick = async () => {
+    const r = await act(() => call('guardarIA', valores()));
+    if (r) { toast('Configuración de IA guardada'); await refrescar(); }
+  };
+  $('#modal').onclick = async ev => {
+    const t = ev.target.closest('[data-test],[data-del]');
+    if (!t) return;
+    if (t.dataset.del) {
+      if (!(await askConfirm('¿Borrar la clave guardada?'))) return;
+      const v = valores(); v.proveedores = { [t.dataset.del]: { borrar: true } };
+      if (v.activo === t.dataset.del) v.activo = '';
+      const r = await act(() => call('guardarIA', v));
+      if (r) { toast('Clave borrada'); await refrescar(); }
+      return;
+    }
+    t.disabled = true;
+    const id = t.dataset.test;
+    const g = await act(() => call('guardarIA', Object.assign(valores(), { activo: e.activo === id ? id : $('#ia_act').value })));
+    if (g) {
+      const p = await act(() => call('probarIA', { proveedor: id }));
+      if (p) toast(p.mensaje);
+    }
+    t.disabled = false;
+  };
+}
+</script>

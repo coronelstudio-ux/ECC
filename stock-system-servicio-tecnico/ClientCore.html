@@ -1,0 +1,549 @@
+<script>
+'use strict';
+(window.CS_FILES = window.CS_FILES || []).push('ClientCore');
+/* ===== Utilidades ===== */
+const $ = (s, r) => (r || document).querySelector(s);
+const $$ = (s, r) => Array.from((r || document).querySelectorAll(s));
+const esc = s => String(s == null ? '' : s).replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+const N = x => { const n = Number(x); return isFinite(n) ? n : 0; };
+const clamp = (n, a, b) => Math.max(a, Math.min(b, n));
+const gs = n => (N(n) < 0 ? '-' : '') + Math.abs(Math.round(N(n))).toString().replace(/\B(?=(\d{3})+(?!\d))/g, '.');
+const money = n => gs(n) + ' ' + (S.cfg.Moneda || 'Gs.');
+const qty = n => String(Math.round(N(n) * 1000) / 1000).replace('.', ',');
+const pad2 = n => String(n).padStart(2, '0');
+/* Todas las fechas salen del reloj del servidor (hora de Asunción), no del dispositivo. */
+const srvDate = back => {
+  const d = new Date(Date.now() + S.skew - back * 86400000);
+  return d.getUTCFullYear() + '-' + pad2(d.getUTCMonth() + 1) + '-' + pad2(d.getUTCDate());
+};
+const today = () => srvDate(0);
+const daysAgo = n => srvDate(n);
+const mem = {};
+const store = {
+  get(k) { try { const v = localStorage.getItem('cs_' + k); if (v !== null) return v; } catch (e) { /* sin almacenamiento */ } return k in mem ? mem[k] : null; },
+  set(k, v) { mem[k] = String(v); try { localStorage.setItem('cs_' + k, v); } catch (e) { /* sin almacenamiento: queda en memoria */ } }
+};
+const short = f => String(f || '').slice(0, 16).replace('T', ' ');
+const parseJSON = (s, d) => { try { return JSON.parse(s); } catch (e) { return d; } };
+
+/* ===== Estado ===== */
+const S = {
+  token: null, view: 'ventas', servicios: [], tab: {}, skew: 0, loadedAt: 0, operador: '', scanSel: null, held: [], cfg: {}, prods: [], clientes: [], provs: [], listas: [], preciosLista: [], promos: [], recetas: [],
+  cart: [], venta: { clienteId: 'CLI-0000', lista: 'Minorista', descG: 0, pagos: [{ metodo: 'Efectivo', monto: 0, auto: true }], obs: '' },
+  doc: { compra: { proveedorId: '', factura: '', obs: '', items: [] }, orden: { proveedorId: '', obs: '', items: [] } }
+};
+const byCode = c => S.prods.find(p => p.Codigo === c);
+const metodos = () => String(S.cfg.MetodosPago || 'Efectivo,Transferencia').split(',').map(s => s.trim()).filter(Boolean);
+
+/* ===== Servidor ===== */
+let pending = 0;
+function bar(on) { pending += on ? 1 : -1; $('#bar').style.width = pending > 0 ? '70%' : '0'; }
+function call(action, payload) {
+  bar(true);
+  return new Promise((resolve, reject) => {
+    google.script.run
+      .withSuccessHandler(r => {
+        bar(false);
+        if (r && r.ok) { if (r.sync && r.sync.productos) mergeProds(r.sync.productos); return resolve(r.data); }
+        if (r && r.error === 'SESION') { showLogin('La sesión venció. Ingresá de nuevo.'); return reject(new Error('Sesión vencida')); }
+        reject(new Error(r ? r.error : 'Sin respuesta'));
+      })
+      .withFailureHandler(e => { bar(false); reject(new Error(e && e.message ? e.message : String(e))); })
+      .api(S.token, action, payload || {});
+  });
+}
+function setSkew(ahora) {
+  const m = /^(\d{4})-(\d{2})-(\d{2}) (\d{2}):(\d{2}):(\d{2})/.exec(ahora || '');
+  if (m) S.skew = Date.UTC(+m[1], +m[2] - 1, +m[3], +m[4], +m[5], +m[6]) - Date.now();
+}
+function drawDatalist() {
+  $('#dl-prods').innerHTML = S.prods.filter(p => p.Activo !== 'NO').map(p => `<option value="${esc(p.Codigo)} — ${esc(p.Nombre)}"></option>`).join('');
+}
+/* Integra productos devueltos por el servidor (los que acaba de tocar una operación) sin recargar todo. */
+function mergeProds(list) {
+  let nuevo = false;
+  list.forEach(p => {
+    const i = S.prods.findIndex(x => x.Codigo === p.Codigo);
+    if (i >= 0) S.prods[i] = p; else { S.prods.push(p); nuevo = true; }
+  });
+  if (nuevo) drawDatalist();
+}
+/* Trae solo el stock y los precios actuales (una sola lectura en el servidor). */
+async function syncProds() {
+  const r = await call('productos');
+  S.prods = r.productos;
+  setSkew(r.ahora);
+  drawDatalist();
+}
+const CLIENT_VERSION = '2.0.0';
+/* Detecta archivos sin actualizar o dañados (lo más común al pegar a mano en Apps Script) y lo dice con claridad. */
+function checkInstall(b) {
+  const faltan = ['ClientCore', 'ClientSales', 'ClientStock', 'ClientAdmin'].filter(f => (window.CS_FILES || []).indexOf(f) < 0);
+  const msgs = [];
+  if (faltan.length) {
+    const err = (window.CS_ERRORS || []).slice(-1)[0];
+    msgs.push('No se cargó la versión nueva de: ' + faltan.join(', ') + '. ' + (err ? 'Error detectado: ' + err + '. ' : 'No hubo un error: lo más probable es que en Apps Script ese archivo siga siendo el anterior (¿se guardó con Ctrl+S?, ¿se llama exactamente igual, sin ".html" repetido?). ') +
+      'Al abrirlo, debajo de \'use strict\' debe estar la línea (window.CS_FILES = ...).push(\'' + faltan[0] + '\').');
+  }
+  if (!getComputedStyle(document.documentElement).getPropertyValue('--plum').trim()) msgs.push('Styles está desactualizado.');
+  if (!document.getElementById('tabbar')) msgs.push('Index está desactualizado.');
+  if (!b.ia) msgs.push('Code.gs está desactualizado (versión anterior a la 2.0).');
+  else if (b.ia.version !== CLIENT_VERSION) msgs.push('Las versiones no coinciden: Code.gs ' + b.ia.version + ' y pantallas ' + CLIENT_VERSION + '.');
+  const el = $('#fatal');
+  if (msgs.length) { el.textContent = 'Instalación incompleta: ' + msgs.join(' ') + ' Revisá los archivos y volvé a implementar (Implementar → Gestionar implementaciones → Editar → Nueva versión).'; el.hidden = false; }
+}
+async function load() {
+  const b = await call('bootstrap');
+  setSkew(b.ahora);
+  S.loadedAt = Date.now();
+  checkInstall(b);
+  S.cfg = b.cfg; S.prods = b.productos; S.clientes = b.clientes; S.provs = b.proveedores;
+  S.ia = b.ia || {}; S.servicios = b.servicios || []; S.listas = b.listas; S.preciosLista = b.preciosLista; S.promos = b.promos; S.recetas = b.recetas;
+  drawDatalist();
+}
+/* Ejecuta una acción mostrando errores como aviso. Devuelve undefined si falló. */
+async function act(fn) {
+  try { return await fn(); } catch (e) { toast(e.message, true); }
+}
+
+/* ===== Avisos y ventanas ===== */
+function toast(msg, err) {
+  const d = document.createElement('div');
+  if (err) d.className = 'err';
+  d.textContent = msg;
+  const box = $('#toast');
+  while (box.children.length >= 3) box.firstChild.remove();
+  box.appendChild(d);
+  setTimeout(() => d.remove(), err ? 6000 : 3000);
+}
+function openModal(html, wide, onClose) {
+  const m = $('#modal');
+  m.innerHTML = `<div class="box ${wide ? 'wide' : ''}">${html}</div>`;
+  m.classList.add('on');
+  m._onClose = onClose || null;
+}
+function closeModal() {
+  const m = $('#modal');
+  if (m._locked) return;
+  m.classList.remove('on');
+  m.innerHTML = '';
+  if (m._onClose) { const f = m._onClose; m._onClose = null; f(); }
+}
+$('#modal').addEventListener('mousedown', e => { if (e.target.id === 'modal') closeModal(); });
+document.addEventListener('keydown', e => { if (e.key === 'Escape' && $('#modal').classList.contains('on')) closeModal(); });
+
+function askConfirm(msg) { return Promise.resolve(window.confirm(msg)); }
+
+/* ===== Formularios genéricos ===== */
+function fieldHTML(f, v) {
+  let inp;
+  const id = 'f_' + f.k;
+  if (f.options) {
+    inp = `<select id="${id}">` + f.options.map(o => {
+      const ov = typeof o === 'object' ? o.v : o, ol = typeof o === 'object' ? o.l : o;
+      return `<option value="${esc(ov)}" ${String(ov) === String(v) ? 'selected' : ''}>${esc(ol)}</option>`;
+    }).join('') + '</select>';
+  } else if (f.type === 'textarea') {
+    inp = `<textarea id="${id}" rows="2">${esc(v)}</textarea>`;
+  } else if (f.type === 'prod') {
+    inp = `<input id="${id}" list="dl-prods" value="${esc(v)}" placeholder="Código o nombre">`;
+  } else {
+    inp = `<input id="${id}" type="${f.type || 'text'}" value="${esc(v)}" ${f.list ? `list="${f.list}"` : ''} ${f.ro ? 'readonly' : ''} ${f.step ? `step="${f.step}"` : ''} ${f.min !== undefined ? `min="${f.min}"` : ''}>`;
+  }
+  return `<label class="fld ${f.full ? 'full' : ''}"><span>${esc(f.label)}</span>${inp}${f.extra || ''}</label>`;
+}
+function formHTML(fields, vals) {
+  return '<div class="form">' + fields.map(f => fieldHTML(f, vals[f.k] !== undefined ? vals[f.k] : (f.def !== undefined ? f.def : ''))).join('') + '</div>';
+}
+function readForm(fields) {
+  const o = {};
+  fields.forEach(f => {
+    const el = $('#f_' + f.k);
+    if (!el) return;
+    o[f.k] = f.type === 'number' ? (el.value === '' ? '' : Number(el.value)) : el.value.trim();
+  });
+  return o;
+}
+/* Abre un formulario modal. save(obj) debe devolver una promesa; si falla se muestra el error y no se cierra. */
+function openForm(title, fields, vals, save, opts) {
+  opts = opts || {};
+  openModal(`<h2>${esc(title)}</h2>${opts.intro || ''}<form id="gform">${formHTML(fields, vals || {})}
+    <div class="foot"><button type="button" onclick="closeModal()">Cancelar</button><button class="pri" id="gsave">${esc(opts.saveLabel || 'Guardar')}</button></div></form>`, opts.wide);
+  $('#gform').addEventListener('submit', async e => {
+    e.preventDefault();
+    const btn = $('#gsave');
+    btn.disabled = true;
+    try {
+      await save(readForm(fields));
+      closeModal();
+    } catch (err) { toast(err.message, true); }
+    btn.disabled = false;
+  });
+  const first = $('#gform input:not([readonly]),#gform select');
+  if (first) first.focus();
+  if (opts.after) opts.after();
+}
+
+/* ===== Tablas ===== */
+function table(cols, rows, opts) {
+  opts = opts || {};
+  if (!rows.length) return `<div class="card muted center">${esc(opts.empty || 'Sin datos')}</div>`;
+  return `<div class="tw" ${opts.max ? `style="max-height:${opts.max}"` : ''}><table><thead><tr>${cols.map(c => `<th class="${c.r ? 'r' : ''}">${c.raw ? c.h : esc(c.h)}</th>`).join('')}</tr></thead><tbody>` +
+    rows.map((r, i) => `<tr class="${opts.rowCls ? opts.rowCls(r) : ''}">${cols.map(c => `<td class="${c.r ? 'r' : ''} ${c.nw ? 'nowrap' : ''}">${c.f(r, i)}</td>`).join('')}</tr>`).join('') + '</tbody></table></div>';
+}
+/* "P/12": el producto se compra en paquetes de 12 unidades. Al vender, tocarlo agrega un paquete (12 unidades). */
+const unidPaq = p => { const n = Math.floor(N(p && p.UnidPaq)); return n >= 2 ? n : 0; };
+const pkTag = p => unidPaq(p) ? `<span class="pk" data-pk="${unidPaq(p)}" title="Se compra en paquetes de ${unidPaq(p)} unidades">P/${unidPaq(p)}</span>` : '';
+/* Cantidad de una línea de compra u orden; si vino por paquete se aclara cómo. */
+const cantPaq = i => qty(i.Cant) + (N(i.Paq) > 0 ? ` <span class="muted">(${N(i.Paq)} paq × ${N(i.PorPaq)})</span>` : '');
+const badge = (t, c) => `<span class="badge ${c || ''}">${esc(t)}</span>`;
+const estadoBadge = e => badge(e, e === 'Activa' || e === 'Recibida' ? 'g' : e === 'Anulada' || e === 'Cancelada' ? 'r' : 'y');
+
+/* ===== CSV ===== */
+function parseCSV(text) {
+  text = text.replace(/^\uFEFF/, '');
+  const first = text.split(/\r?\n/)[0] || '';
+  const sep = (first.match(/;/g) || []).length > (first.match(/,/g) || []).length ? ';' : ',';
+  const rows = [];
+  let row = [], cur = '', q = false;
+  for (let i = 0; i < text.length; i++) {
+    const c = text[i];
+    if (q) {
+      if (c === '"') { if (text[i + 1] === '"') { cur += '"'; i++; } else q = false; } else cur += c;
+    } else if (c === '"') q = true;
+    else if (c === sep) { row.push(cur); cur = ''; }
+    else if (c === '\n' || c === '\r') { if (c === '\r' && text[i + 1] === '\n') i++; row.push(cur); rows.push(row); row = []; cur = ''; }
+    else cur += c;
+  }
+  if (cur !== '' || row.length) { row.push(cur); rows.push(row); }
+  return rows.filter(r => r.some(v => String(v).trim() !== ''));
+}
+function toCSV(cols, rows) {
+  const cell = v => { v = v == null ? '' : String(v); if (/^[=+\-@\t\r]/.test(v) && !/^-?\d+([.,]\d+)?$/.test(v)) v = "'" + v; return /[",;\n\r]/.test(v) ? '"' + v.replace(/"/g, '""') + '"' : v; };
+  return '\uFEFF' + [cols].concat(rows).map(r => r.map(cell).join(',')).join('\r\n');
+}
+function download(name, text, type) {
+  const a = document.createElement('a');
+  a.href = URL.createObjectURL(new Blob([text], { type: type || 'text/csv;charset=utf-8' }));
+  a.download = name;
+  document.body.appendChild(a); a.click(); a.remove();
+  setTimeout(() => URL.revokeObjectURL(a.href), 2000);
+}
+
+/* ===== Código de barras (Code 128-B) ===== */
+const C128 = ['212222', '222122', '222221', '121223', '121322', '131222', '122213', '122312', '132212', '221213', '221312', '231212', '112232', '122132', '122231', '113222', '123122', '123221', '223211', '221132', '221231', '213212', '223112', '312131', '311222', '321122', '321221', '312212', '322112', '322211', '212123', '212321', '232121', '111323', '131123', '131321', '112313', '132113', '132311', '211313', '231113', '231311', '112133', '112331', '132131', '113123', '113321', '133121', '313121', '211331', '231131', '213113', '213311', '213131', '311123', '311321', '331121', '312113', '312311', '332111', '314111', '221411', '431111', '111224', '111422', '121124', '121421', '141122', '141221', '112214', '112412', '122114', '122411', '142112', '142211', '241211', '221114', '413111', '241112', '134111', '111242', '121142', '121241', '114212', '124112', '124211', '411212', '421112', '421211', '212141', '214121', '412121', '111143', '111341', '131141', '114113', '114311', '411113', '411311', '113141', '114131', '311141', '411131', '211412', '211214', '211232', '2331112'];
+function code128svg(text, h) {
+  const s = String(text || '').replace(/[^\x20-\x7e]/g, '');
+  if (!s) return '';
+  const vals = [104];
+  let chk = 104;
+  for (let i = 0; i < s.length; i++) { const v = s.charCodeAt(i) - 32; vals.push(v); chk += v * (i + 1); }
+  vals.push(chk % 103, 106);
+  let x = 10, rects = '';
+  vals.forEach(v => {
+    const pat = C128[v];
+    for (let i = 0; i < pat.length; i++) {
+      const w = +pat[i];
+      if (i % 2 === 0) rects += `<rect x="${x}" y="0" width="${w}" height="${h || 40}"/>`;
+      x += w;
+    }
+  });
+  return `<svg xmlns="http://www.w3.org/2000/svg" class="bc" viewBox="0 0 ${x + 10} ${h || 40}" preserveAspectRatio="none" shape-rendering="crispEdges">${rects}</svg>`;
+}
+function ean13() {
+  let d = '2';
+  for (let i = 0; i < 11; i++) d += Math.floor(Math.random() * 10);
+  let sum = 0;
+  for (let i = 0; i < 12; i++) sum += Number(d[i]) * (i % 2 ? 3 : 1);
+  return d + ((10 - sum % 10) % 10);
+}
+
+/* ===== Lector de códigos de barras (USB / Bluetooth): funciona como un teclado, escribe el código y presiona Enter. ===== */
+let audioCtx = null;
+function beep(ok) {
+  try {
+    audioCtx = audioCtx || new (window.AudioContext || window.webkitAudioContext)();
+    const o = audioCtx.createOscillator(), g = audioCtx.createGain();
+    o.connect(g); g.connect(audioCtx.destination);
+    o.frequency.value = ok ? 1300 : 220; g.gain.value = 0.07;
+    o.start(); o.stop(audioCtx.currentTime + (ok ? 0.07 : 0.3));
+  } catch (e) { /* sin audio */ }
+}
+/* Si el foco se pierde, lo que escriba el lector vuelve al campo de búsqueda. F2 enfoca, F4 pone en espera, F9 cobra. */
+document.addEventListener('keydown', e => {
+  if (!S.token || e.ctrlKey || e.metaKey || e.altKey || $('#modal').classList.contains('on')) return;
+  const field = S.scanSel ? $(S.scanSel) : null;
+  if (e.key === 'F2' && field) { e.preventDefault(); field.focus(); field.select(); return; }
+  if (e.key === 'F4' && S.view === 'ventas' && $('#hold')) { e.preventDefault(); $('#hold').click(); return; }
+  if (e.key === 'F9' && S.view === 'ventas' && $('#cobrar')) { e.preventDefault(); $('#cobrar').click(); return; }
+  const t = document.activeElement;
+  if (field && e.key.length === 1 && !(t && /^(INPUT|SELECT|TEXTAREA)$/.test(t.tagName))) field.focus();
+});
+
+/* ===== Impresión ===== */
+function printHTML(html, cls) {
+  const pa = $('#printArea');
+  pa.className = cls || '';
+  pa.innerHTML = html;
+  setTimeout(() => { window.print(); }, 60);
+}
+
+/* ===== Búsqueda de productos ===== */
+function resolveProd(val) {
+  val = String(val || '').trim();
+  if (!val) return null;
+  const code = val.split(' — ')[0].trim();
+  const low = code.toLowerCase();
+  return S.prods.find(p => p.Codigo === code || p.CodigoBarras === code) ||
+    S.prods.find(p => p.Codigo.toLowerCase() === low || String(p.CodigoBarras).toLowerCase() === low) ||
+    S.prods.find(p => p.Nombre.toLowerCase() === val.toLowerCase()) || null;
+}
+/* "3*7890123" agrega 3 unidades de ese código. */
+function parseQty(text) {
+  const m = /^\s*(\d+(?:[.,]\d+)?)\s*\*\s*(.+)$/.exec(String(text || ''));
+  return m ? { q: Number(m[1].replace(',', '.')) || 1, text: m[2].trim() } : { q: 1, text: String(text || '').trim() };
+}
+function searchProds(text, max) {
+  const t = String(text || '').toLowerCase().trim();
+  if (!t) return [];
+  return S.prods.filter(p => p.Activo !== 'NO' && (p.Codigo.toLowerCase().includes(t) || String(p.CodigoBarras).toLowerCase().includes(t) || p.Nombre.toLowerCase().includes(t))).slice(0, max || 8);
+}
+/* Conecta un campo de búsqueda con sugerencias. onPick(producto). onMiss(texto) si Enter y no hay coincidencia. */
+function attachSearch(input, sug, onPick, onMiss) {
+  let items = [], sel = -1;
+  const hide = () => { sug.innerHTML = ''; sug.hidden = true; items = []; sel = -1; };
+  const paint = () => {
+    sug.innerHTML = items.map((p, i) => `<div data-i="${i}" class="${i === sel ? 'sel' : ''}"><span>${esc(p.Nombre)} <span class="muted">${esc(p.Codigo)}</span></span><span class="nowrap">${gs(p.Precio)} · stock ${qty(p.Stock)}</span></div>`).join('');
+    sug.hidden = !items.length;
+  };
+  input.addEventListener('input', () => { items = searchProds(parseQty(input.value).text); sel = items.length ? 0 : -1; paint(); });
+  input.addEventListener('keydown', e => {
+    if (e.key === 'ArrowDown' && items.length) { sel = (sel + 1) % items.length; paint(); e.preventDefault(); }
+    else if (e.key === 'ArrowUp' && items.length) { sel = (sel - 1 + items.length) % items.length; paint(); e.preventDefault(); }
+    else if (e.key === 'Escape') hide();
+    else if (e.key === 'Enter') {
+      e.preventDefault();
+      const pq = parseQty(input.value);
+      const exact = resolveProd(pq.text);
+      const p = exact && (exact.Codigo === pq.text || exact.CodigoBarras === pq.text) ? exact : (items[sel] || exact);
+      input.value = ''; hide();
+      if (p) onPick(p, pq.q); else if (pq.text && onMiss) onMiss(pq.text);
+    }
+  });
+  sug.addEventListener('mousedown', e => {
+    const d = e.target.closest('[data-i]');
+    if (d) { const p = items[+d.dataset.i]; const q = parseQty(input.value).q; input.value = ''; hide(); onPick(p, q); input.focus(); e.preventDefault(); }
+  });
+  input.addEventListener('blur', () => setTimeout(hide, 150));
+}
+
+/* ===== Precios y promociones (misma lógica que el servidor) ===== */
+function priceFor(p, lista) {
+  const ov = S.preciosLista.find(x => x.Lista === lista && x.Codigo === p.Codigo);
+  if (ov && N(ov.Precio) > 0) return Math.round(N(ov.Precio));
+  const l = S.listas.find(x => x.Nombre === lista);
+  return Math.round(N(p.Precio) * (1 + (l ? N(l.Porcentaje) : 0) / 100));
+}
+function promoFor(p, cant, precio) {
+  const hoy = today();
+  let best = { desc: 0, nombre: '' };
+  S.promos.forEach(pr => {
+    if (pr.Activa !== 'SI') return;
+    if (pr.Desde && hoy < pr.Desde) return;
+    if (pr.Hasta && hoy > pr.Hasta) return;
+    const ap = pr.Alcance === 'Todo' || (pr.Alcance === 'Producto' && pr.Valor === p.Codigo) ||
+      (pr.Alcance === 'Categoria' && String(pr.Valor).toLowerCase() === String(p.Categoria).toLowerCase());
+    if (!ap || cant < N(pr.MinCant)) return;
+    let d;
+    if (N(pr.Lleva) > 0 && N(pr.Lleva) > N(pr.Paga)) d = Math.floor(cant / N(pr.Lleva)) * (N(pr.Lleva) - N(pr.Paga)) * precio;
+    else d = cant * precio * N(pr.Porcentaje) / 100;
+    d = Math.round(d);
+    if (d > best.desc) best = { desc: d, nombre: pr.Nombre };
+  });
+  return best;
+}
+
+
+/* ===== Fotos de productos ===== */
+const TILES = ['#dfe9f7', '#d7e6fa', '#fff1cc', '#ddf3e4', '#e6edf8', '#ddebfb', '#e6f1d6', '#fde6c8'];
+function tileColor(cat) {
+  let h = 0;
+  String(cat || '').split('').forEach(c => { h = (h * 31 + c.charCodeAt(0)) >>> 0; });
+  return TILES[h % TILES.length];
+}
+const fotoURL = id => /^[\w-]{10,}$/.test(String(id || '')) ? 'https://drive.google.com/thumbnail?id=' + id + '&sz=w400' : '';
+/* Foto del producto, o un cuadro de color con la inicial si todavía no tiene. */
+function thumbHTML(p, cls) {
+  const u = fotoURL(p.Foto);
+  return `<div class="ph ${cls || ''}" style="background:${tileColor(p.Categoria)}">${esc(initial(p.Nombre))}${u ? `<img src="${esc(u)}" alt="" loading="lazy" referrerpolicy="no-referrer" onerror="this.remove()">` : ''}</div>`;
+}
+/* Reduce la foto en el celular antes de enviarla (máx. 900 px, JPEG): sube rápido y ocupa poco en Drive. */
+function resizeImage(file, max) {
+  return new Promise((resolve, reject) => {
+    const img = new Image();
+    const url = URL.createObjectURL(file);
+    img.onload = () => {
+      URL.revokeObjectURL(url);
+      const k = Math.min(1, (max || 900) / Math.max(img.width, img.height));
+      const c = document.createElement('canvas');
+      c.width = Math.max(1, Math.round(img.width * k)); c.height = Math.max(1, Math.round(img.height * k));
+      const g = c.getContext('2d');
+      g.fillStyle = '#fff'; g.fillRect(0, 0, c.width, c.height);
+      g.drawImage(img, 0, 0, c.width, c.height);
+      resolve(c.toDataURL('image/jpeg', 0.82));
+    };
+    img.onerror = () => { URL.revokeObjectURL(url); reject(new Error('No se pudo leer la imagen.')); };
+    img.src = url;
+  });
+}
+
+/* ===== Navegación ===== */
+const NAV = [
+  ['panel', 'Panel'], ['ventas', 'Ventas'], ['compras', 'Compras'], ['inventario', 'Inventario'],
+  ['productos', 'Productos'], ['clientes', 'Clientes'], ['proveedores', 'Proveedores'], ['servicios', 'Trabajos frecuentes'], ['promos', 'Precios y promos'],
+  ['reportes', 'Reportes'], ['datos', 'Datos y respaldo'], ['config', 'Configuración']
+];
+const NAV_TOP = ['panel', 'ventas', 'compras', 'inventario', 'productos', 'clientes', 'reportes'];
+const NAV_TAB = ['ventas', 'compras', 'inventario', 'productos'];
+const ICONS = {
+  ventas: '<path d="M5 8h14l-1.2 11H6.2zM9 8a3 3 0 0 1 6 0"/>', compras: '<path d="M3 7l9-4 9 4-9 4zM3 7v10l9 4 9-4V7"/>',
+  inventario: '<path d="M4 20V10M10 20V4M16 20v-7M22 20H2"/>', productos: '<rect x="4" y="4" width="16" height="16" rx="3"/><path d="M4 14l4-3 4 3 4-4 4 3"/>',
+  mas: '<path d="M5 12h.01M12 12h.01M19 12h.01" stroke-width="3"/>'
+};
+const navLabel = k => (NAV.find(n => n[0] === k) || [k, k])[1];
+const icon = k => `<svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${ICONS[k] || ''}</svg>`;
+const VIEWS = {};
+const initial = n => (String(n || '?').trim()[0] || '?').toUpperCase();
+function drawNav() {
+  const mas = S.view && NAV_TOP.indexOf(S.view) < 0;
+  $('#nav').innerHTML = `<div class="brand"><span class="logo"><svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="#0b1f3a" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="9" width="18" height="12" rx="2"/><path d="M12 9v12M3 13h18M12 9C9 9 7 7 8.5 5.5S12 5 12 9c0-4 2.5-4.5 3.5-3.5S15 9 12 9z"/></svg></span>${esc(S.cfg.Negocio || 'Control de Stock')}</div>` +
+    NAV_TOP.map(k => `<a data-v="${k}" class="${S.view === k ? 'on' : ''}">${navLabel(k)}</a>`).join('') +
+    `<a data-v="_mas" class="${mas ? 'on' : ''}">Más ▾</a><span class="gap"></span>` +
+    `<span class="op" title="Quién está operando"><i>${esc(initial(S.operador))}</i>${S.operador ? esc(S.operador) : '<em>sin nombre</em>'}</span>`;
+  $('#tabbar').innerHTML = NAV_TAB.map(k => `<a data-v="${k}" class="${S.view === k ? 'on' : ''}"><i>${icon(k)}</i>${navLabel(k)}</a>`).join('') +
+    `<a data-v="_mas" class="${S.view && NAV_TAB.indexOf(S.view) < 0 ? 'on' : ''}"><i>${icon('mas')}</i>Más</a>`;
+}
+/* Menú "Más": el resto de las pantallas, el operador y salir. En el celular se abre como hoja inferior. */
+function openMore(anchor) {
+  const m = $('#more');
+  if (m.classList.contains('on')) { m.classList.remove('on'); return; }
+  const mobile = window.matchMedia('(max-width:900px)').matches;
+  const items = NAV.filter(([k]) => mobile ? NAV_TAB.indexOf(k) < 0 : NAV_TOP.indexOf(k) < 0);
+  m.innerHTML = items.map(([k, l]) => `<a data-v="${k}" class="${S.view === k ? 'on' : ''}">${l}</a>`).join('') +
+    '<hr><a data-v="_op">Cambiar operador</a><a data-v="_salir">Salir</a>';
+  if (!mobile) { const r = anchor.getBoundingClientRect(); m.style.top = r.bottom + 6 + 'px'; m.style.left = Math.max(8, Math.min(r.left, window.innerWidth - 230)) + 'px'; }
+  m.classList.add('on');
+}
+function navClick(e) {
+  const a = e.target.closest('a');
+  if (!a) return;
+  $('#more').classList.remove('on');
+  const v = a.dataset.v;
+  if (v === '_mas') { openMore(a); e.stopPropagation(); return; }
+  if (v === '_salir') { const t = S.token; S.token = null; if (t) google.script.run.withSuccessHandler(() => {}).withFailureHandler(() => {}).api(t, 'cerrarSesion', {}); showLogin(''); return; }
+  if (v === '_op') { askOperador(); return; }
+  go(v);
+}
+$('#nav').addEventListener('click', navClick);
+$('#tabbar').addEventListener('click', navClick);
+$('#more').addEventListener('click', navClick);
+document.addEventListener('click', e => { if (!e.target.closest('#more')) $('#more').classList.remove('on'); });
+const FRESH = ['ventas', 'compras', 'inventario', 'productos'];
+async function go(view) {
+  S.view = view;
+  S.scanSel = null;
+  drawNav();
+  const main = $('#main');
+  main.innerHTML = '<p class="muted">Cargando…</p>';
+  try {
+    // Con dos personas usando el sistema, el stock y los precios cambian solos: se refrescan al entrar.
+    if (Date.now() - S.loadedAt > 120000) await load();
+    else if (FRESH.indexOf(view) >= 0) await syncProds();
+    await VIEWS[view](main);
+  } catch (e) { if (e.message !== 'Sesión vencida') main.innerHTML = `<div class="card bad">${esc(e.message)}</div>`; }
+}
+function tabsHTML(key, items, cur) {
+  return `<div class="tabs">${items.map(([k, l]) => `<button data-tab="${k}" class="${cur === k ? 'on' : ''}">${l}</button>`).join('')}</div>`;
+}
+function bindTabs(root, key, rerender) {
+  $$('[data-tab]', root).forEach(b => b.addEventListener('click', () => { S.tab[key] = b.dataset.tab; rerender(); }));
+}
+
+/* ===== Acceso ===== */
+let refreshTimer = null;
+/* Cada 90 s, en segundo plano: stock y precios al día (y todo el catálogo cada 5 minutos). */
+function startAutoRefresh() {
+  if (refreshTimer) return;
+  refreshTimer = setInterval(async () => {
+    if (!S.token || document.hidden || $('#modal').classList.contains('on')) return;
+    try { if (Date.now() - S.loadedAt > 300000) await load(); else await syncProds(); } catch (e) { /* se reintenta */ }
+  }, 90000);
+}
+function showLogin(msg) {
+  $('#app').hidden = true;
+  $('#login').hidden = false;
+  $('#loginErr').textContent = msg || '';
+  $('#code').value = '';
+  $('#modal')._locked = false;
+  closeModal();
+  $('#code').focus();
+}
+function askOperador() {
+  const nombres = String(S.cfg.Operadores || '').split(',').map(s => s.trim()).filter(Boolean);
+  const ult = store.get('operador') || S.operador || '';
+  openModal(`<h2>¿Quién está operando?</h2><p class="muted">Tu nombre queda anotado en las ventas, ajustes y anulaciones que hagas.</p>
+    ${nombres.length ? `<div class="row" style="margin-bottom:.6rem">${nombres.map(n => `<button data-op="${esc(n)}" class="${n === ult ? 'pri' : ''}">${esc(n)}</button>`).join('')}</div>` : ''}
+    <form id="opForm"><div class="row"><input id="opName" class="grow" placeholder="Escribí tu nombre" maxlength="40" value="${esc(nombres.indexOf(ult) < 0 ? ult : '')}"><button class="pri">Continuar</button></div></form>`);
+  const set = async n => {
+    const r = await act(() => call('operador', { nombre: n }));
+    if (!r) return;
+    S.operador = r.operador; store.set('operador', r.operador);
+    closeModal(); drawNav();
+  };
+  $$('[data-op]').forEach(b => { b.onclick = () => set(b.dataset.op); });
+  $('#opForm').onsubmit = e => { e.preventDefault(); set($('#opName').value); };
+  $('#opName').focus();
+}
+/* Con el código inicial (1234) no se puede usar el sistema: el comprador debe elegir el suyo antes de seguir. */
+function forzarCodigo(actual, despues) {
+  openModal(`<h2>Elegí tu código de acceso</h2><p class="muted">Estás usando el código inicial, que es público. Elegí uno propio (mínimo 6 caracteres) para proteger tus datos. Anotalo en un lugar seguro.</p>
+    <form id="fcForm"><label class="fld"><span>Código nuevo</span><input type="password" id="fc_n" autocomplete="new-password"></label>
+    <label class="fld"><span>Repetilo</span><input type="password" id="fc_r" autocomplete="new-password"></label>
+    <p class="bad" id="fc_e"></p><div class="foot"><button class="pri" id="fc_go">Guardar y entrar</button></div></form>`);
+  $('#modal')._locked = true;
+  $('#fc_n').focus();
+  $('#fcForm').onsubmit = async e => {
+    e.preventDefault();
+    const n = $('#fc_n').value.trim();
+    if (n.length < 6) { $('#fc_e').textContent = 'Usá al menos 6 caracteres.'; return; }
+    if (n !== $('#fc_r').value.trim()) { $('#fc_e').textContent = 'Los dos códigos no coinciden.'; return; }
+    $('#fc_go').disabled = true;
+    try { await call('cambiarCodigo', { actual, nuevo: n }); } catch (err) { $('#fc_e').textContent = err.message; $('#fc_go').disabled = false; return; }
+    $('#modal')._locked = false;
+    S.cfg.CodigoDefault = 'NO';
+    closeModal(); toast('Código guardado. Usalo la próxima vez que entres.');
+    if (despues) despues();
+  };
+}
+$('#loginForm').addEventListener('submit', e => {
+  e.preventDefault();
+  const typed = $('#code').value;
+  const btn = $('#loginBtn');
+  btn.disabled = true;
+  bar(true);
+  google.script.run
+    .withSuccessHandler(async r => {
+      bar(false); btn.disabled = false;
+      if (!r.ok) { $('#loginErr').textContent = r.error; return; }
+      S.token = r.token;
+      try { await load(); } catch (err) { $('#loginErr').textContent = err.message; return; }
+      $('#login').hidden = true; $('#app').hidden = false;
+      try { S.held = JSON.parse(store.get('held') || '[]'); } catch (err) { S.held = []; }
+      go(S.view || 'ventas');
+      startAutoRefresh();
+      if (r.codigoPorDefecto) forzarCodigo(typed, askOperador); else askOperador();
+    })
+    .withFailureHandler(err => { bar(false); btn.disabled = false; $('#loginErr').textContent = err.message; })
+    .login(typed);
+});
+</script>
