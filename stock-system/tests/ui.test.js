@@ -68,6 +68,13 @@ const STUB = `
   const scan = async text => { await blur(); await page.keyboard.type(text); await page.keyboard.press('Enter'); };
 
   console.log('Control de Stock - interfaz');
+  await step('instalación completa: sin avisos de archivos desactualizados', async () => {
+    await page.fill('#code', '1234'); await page.click('#loginBtn');
+    await page.waitForSelector('#app:not([hidden])');
+    assert.ok(await page.isHidden('#fatal'), 'no debe haber aviso de instalación incompleta');
+    await page.evaluate(() => { S.token = null; showLogin(''); });
+  });
+
   await step('login, operador y sin cámara', async () => {
     await page.fill('#code', '0000'); await page.click('#loginBtn');
     await page.waitForSelector('#loginErr:has-text("incorrecto")');

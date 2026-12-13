@@ -1,5 +1,6 @@
 <script>
 'use strict';
+(window.CS_FILES = window.CS_FILES || []).push('ClientStock');
 const UNIDADES = ['Unidad', 'Par', 'Docena', 'Caja', 'Pack', 'Set', 'Metro', 'Kg', 'Litro'];
 const categorias = () => Array.from(new Set(S.prods.map(p => p.Categoria).filter(Boolean))).sort();
 

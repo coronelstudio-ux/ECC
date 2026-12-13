@@ -1,5 +1,6 @@
 <script>
 'use strict';
+(window.CS_FILES = window.CS_FILES || []).push('ClientCore');
 /* ===== Utilidades ===== */
 const $ = (s, r) => (r || document).querySelector(s);
 const $$ = (s, r) => Array.from((r || document).querySelectorAll(s));
@@ -74,10 +75,24 @@ async function syncProds() {
   setSkew(r.ahora);
   drawDatalist();
 }
+const CLIENT_VERSION = '2.0.0';
+/* Detecta archivos sin actualizar o dañados (lo más común al pegar a mano en Apps Script) y lo dice con claridad. */
+function checkInstall(b) {
+  const faltan = ['ClientCore', 'ClientSales', 'ClientStock', 'ClientAdmin'].filter(f => (window.CS_FILES || []).indexOf(f) < 0);
+  const msgs = [];
+  if (faltan.length) msgs.push('No se cargó correctamente: ' + faltan.join(', ') + ' (falta pegarlo completo o tiene un error).');
+  if (!getComputedStyle(document.documentElement).getPropertyValue('--plum').trim()) msgs.push('Styles está desactualizado.');
+  if (!document.getElementById('tabbar')) msgs.push('Index está desactualizado.');
+  if (!b.ia) msgs.push('Code.gs está desactualizado (versión anterior a la 2.0).');
+  else if (b.ia.version !== CLIENT_VERSION) msgs.push('Las versiones no coinciden: Code.gs ' + b.ia.version + ' y pantallas ' + CLIENT_VERSION + '.');
+  const el = $('#fatal');
+  if (msgs.length) { el.textContent = 'Instalación incompleta: ' + msgs.join(' ') + ' Revisá los archivos y volvé a implementar (Implementar → Gestionar implementaciones → Editar → Nueva versión).'; el.hidden = false; }
+}
 async function load() {
   const b = await call('bootstrap');
   setSkew(b.ahora);
   S.loadedAt = Date.now();
+  checkInstall(b);
   S.cfg = b.cfg; S.prods = b.productos; S.clientes = b.clientes; S.provs = b.proveedores;
   S.ia = b.ia || {}; S.listas = b.listas; S.preciosLista = b.preciosLista; S.promos = b.promos; S.recetas = b.recetas;
   drawDatalist();

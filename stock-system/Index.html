@@ -9,6 +9,16 @@
 </head>
 <body>
 <div id="bar"></div>
+<div id="fatal" hidden role="alert"></div>
+<script>
+/* Si algo falla al cargar un archivo, se muestra el motivo en pantalla en vez de quedar la sección en blanco. */
+window.addEventListener('error', function (e) {
+  var b = document.getElementById('fatal');
+  if (!b || /ResizeObserver|Script error\.?$/.test(e.message || '')) return;
+  b.hidden = false;
+  b.textContent = 'Error en la pantalla: ' + (e.message || 'desconocido') + (e.lineno ? ' (línea ' + e.lineno + ')' : '') + '. Si apareció justo después de actualizar, revisá que estén pegados todos los archivos completos y volvé a implementar.';
+});
+</script>
 
 <section id="login">
   <form class="box" id="loginForm" autocomplete="off">

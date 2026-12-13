@@ -1,5 +1,6 @@
 <script>
 'use strict';
+(window.CS_FILES = window.CS_FILES || []).push('ClientSales');
 const oc = (fn, ...args) => `${fn}(${args.map(a => esc(JSON.stringify(a))).join(',')})`;
 
 /* ===================== PANEL ===================== */
