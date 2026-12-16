@@ -12,9 +12,9 @@ VIEWS.panel = async main => {
   main.innerHTML = `<div class="top"><h2>Panel</h2><button class="pri" onclick="S.tab.ventas='nueva';go('ventas')">Nueva venta</button></div>
   <div class="grid g4">
     ${kpi('Ventas de hoy', money(d.hoy.total), d.hoy.tickets + ' tickets')}
-    ${kpi('Ganancia de hoy', money(d.hoy.margen), 'margen bruto', 'okc')}
+    ${kpi('Ganancia de hoy', money(d.hoy.margen), 'sin IVA', 'okc')}
     ${kpi('Ventas del mes', money(d.mes.total), d.mes.tickets + ' tickets')}
-    ${kpi('Ganancia del mes', money(d.mes.margen), 'margen bruto', 'okc')}
+    ${kpi('Ganancia del mes', money(d.mes.margen), 'sin IVA', 'okc')}
     ${kpi('Stock bajo', d.stockBajo, d.stockBajo ? 'ver reposición' : 'todo en orden', d.stockBajo ? 'bad' : 'okc', "S.tab.inv='repo';go('inventario')")}
     ${kpi('Inventario a costo', money(d.valorCosto), d.productos + ' productos · a precio de venta ' + money(d.valorVenta))}
   </div>
@@ -37,7 +37,7 @@ VIEWS.ventas = async main => {
 
 function resetSale() {
   S.cart = [];
-  S.venta = { clienteId: 'CLI-0000', lista: 'Minorista', descG: 0, pagos: [{ metodo: metodos()[0] || 'Efectivo', monto: 0, auto: true }], obs: '', servicio: null };
+  S.venta = { clienteId: 'CLI-0000', lista: 'Minorista', descG: 0, pagos: [{ metodo: metodos()[0] || 'Efectivo', monto: 0, auto: true }], obs: '', servicio: null, rid: newRid() };
 }
 function calc() {
   const g = clamp(N(S.venta.descG), 0, 100);
@@ -146,7 +146,8 @@ function renderPagos() {
 function renderSide() {
   const cli = S.clientes.filter(c => c.Activo !== 'NO');
   $('#side').innerHTML = `
-    <label class="fld"><span>Cliente</span><select id="s_cli">${cli.map(c => `<option value="${esc(c.ID)}" ${c.ID === S.venta.clienteId ? 'selected' : ''}>${esc(c.Nombre)}${c.RUC ? ' · ' + esc(c.RUC) : ''}</option>`).join('')}</select></label>
+    <div class="row" style="align-items:flex-end"><label class="fld grow"><span>Cliente</span><select id="s_cli">${cli.map(c => `<option value="${esc(c.ID)}" ${c.ID === S.venta.clienteId ? 'selected' : ''}>${esc(c.Nombre)}${c.RUC ? ' · ' + esc(c.RUC) : ''}</option>`).join('')}</select></label>
+    <button type="button" class="sm" id="s_newcli" title="Cargar un cliente nuevo sin salir de la venta">+ Cliente</button></div>
     <div class="row" style="margin:.5rem 0"><label class="fld grow"><span>Lista de precios</span><select id="s_lista">${S.listas.map(l => `<option ${l.Nombre === S.venta.lista ? 'selected' : ''}>${esc(l.Nombre)}</option>`).join('')}</select></label>
     <label class="fld" style="width:90px"><span>Desc. %</span><input type="number" min="0" max="100" id="s_dg" value="${N(S.venta.descG)}"></label></div>
     <div id="tots"></div>
@@ -196,6 +197,7 @@ function svHTML() {
   return `<div class="svbox"><label class="fld"><span>Servicio (título del trabajo)</span><input id="sv_t" maxlength="150" value="${esc(sv.titulo)}" placeholder="Ej.: Cambio de pantalla iPhone 15" autocomplete="off"></label>
     <div class="row"><label class="fld grow"><span>Equipo</span><input id="sv_e" maxlength="100" value="${esc(sv.equipo)}" placeholder="Marca y modelo"></label>
     <label class="fld grow"><span>IMEI / serie</span><input id="sv_s" maxlength="60" value="${esc(sv.serie)}"></label></div>
+    <div id="sv_prev" class="row" style="gap:.3rem;flex-wrap:wrap"></div>
     <label class="fld"><span>Falla / detalle</span><input id="sv_f" maxlength="300" value="${esc(sv.falla)}" placeholder="Qué se hizo o qué problema tenía"></label>
     <div class="row"><label class="fld grow"><span>Trabajo frecuente</span><select id="sv_pick"><option value="">— elegir (opcional) —</option>${S.servicios.filter(x => x.Activo !== 'NO').map(x => `<option value="${esc(x.ID)}">${esc(x.Nombre)} · ${gs(x.Precio)}</option>`).join('')}</select></label>
     <label class="fld" style="width:9rem"><span>Mano de obra</span><input type="number" min="0" id="sv_mo" value="${N(sv.manoObra) || ''}" placeholder="0"></label></div></div>`;
@@ -205,6 +207,13 @@ function bindServicio() {
   const campos = { sv_t: 'titulo', sv_e: 'equipo', sv_s: 'serie', sv_f: 'falla' };
   Object.keys(campos).forEach(id => { $('#' + id).addEventListener('input', e => { sv[campos[id]] = e.target.value; if (id === 'sv_t') updateTotals(); }); });
   $('#sv_mo').addEventListener('input', e => { sv.manoObra = N(e.target.value); updateTotals(); });
+  $('#sv_prev').addEventListener('click', e => {
+    const b = e.target.closest('[data-eq]');
+    if (!b) return;
+    const x = S.svPrev[+b.dataset.eq];
+    sv.equipo = x.equipo; sv.serie = x.serie; $('#sv_e').value = x.equipo; $('#sv_s').value = x.serie;
+  });
+  equiposPrevios();
   $('#sv_pick').addEventListener('change', e => {
     const x = S.servicios.find(s => s.ID === e.target.value);
     if (!x) return;
@@ -215,6 +224,26 @@ function bindServicio() {
     e.target.value = '';
     updateTotals();
   });
+}
+/* Cliente que vuelve: sus equipos de servicios anteriores, para no tipear de nuevo el modelo y el IMEI. */
+async function equiposPrevios() {
+  const box = $('#sv_prev');
+  if (!box) return;
+  const id = S.venta.clienteId;
+  box.innerHTML = '';
+  S.svPrev = [];
+  if (!id || id === 'CLI-0000') return;
+  let r;
+  try { r = await call('buscarVentas', { clienteId: id }); } catch (e) { return; }
+  if (S.venta.clienteId !== id || !$('#sv_prev')) return;
+  const vistos = {};
+  r.ventas.forEach(v => {
+    const k = (v.Equipo + '|' + v.Serie).toLowerCase();
+    if (v.Servicio && (v.Equipo || v.Serie) && !vistos[k] && S.svPrev.length < 4) { vistos[k] = 1; S.svPrev.push({ equipo: v.Equipo || '', serie: v.Serie || '' }); }
+  });
+  if (!S.svPrev.length) return;
+  $('#sv_prev').innerHTML = '<span class="muted" style="font-size:12px">Equipos anteriores:</span>' +
+    S.svPrev.map((x, i) => `<button type="button" class="sm" data-eq="${i}">${esc(x.equipo || 'Equipo')}${x.serie ? ' · ' + esc(String(x.serie).slice(-6)) : ''}</button>`).join('');
 }
 function ventaNueva(box) {
   S.scanSel = '#q';
@@ -288,6 +317,7 @@ function ventaNueva(box) {
       S.venta.lista = (c && c.Lista) || 'Minorista';
       $('#s_lista').value = S.venta.lista;
       repriceCart(); renderCart();
+      equiposPrevios();
     } else if (t.id === 's_lista') { S.venta.lista = t.value; repriceCart(); renderCart(); }
     else if (t.dataset.pm !== undefined) { S.venta.pagos[+t.dataset.pm].metodo = t.value; renderCash(calc().total); payStatus(calc().total); }
   });
@@ -315,6 +345,14 @@ function ventaNueva(box) {
       const p = S.venta.pagos[0];
       if (t.dataset.cash === 'x') { p.auto = true; updateTotals(); }
       else { p.auto = false; p.monto = N(t.dataset.cash); $('#pm_0').value = p.monto; payStatus(calc().total); }
+    } else if (t.id === 's_newcli') {
+      // Cliente nuevo sin salir de la venta: queda elegido con su lista de precios.
+      editarContacto('Clientes', null, id => {
+        const c = S.clientes.find(x => x.ID === id);
+        if (!c) return;
+        S.venta.clienteId = id; S.venta.lista = c.Lista || 'Minorista';
+        repriceCart(); renderSide(); renderCart();
+      });
     } else if (t.closest && t.closest('#cobrar')) cobrar(t.closest('#cobrar'));
   });
   renderHeld();
@@ -341,8 +379,9 @@ async function cobrar(btn) {
     });
     if (cambios.length) { renderCart(); return toast('Cambió el precio de: ' + cambios.join(', ') + '. Revisá el total y volvé a cobrar.', true); }
     const V = S.venta;
+    if (!V.rid) V.rid = newRid();
     const r = await act(() => call('venta', {
-      clienteId: V.clienteId, lista: V.lista, descGlobalPct: V.descG, obs: V.obs,
+      _rid: V.rid, clienteId: V.clienteId, lista: V.lista, descGlobalPct: V.descG, obs: V.obs,
       servicio: V.servicio ? { titulo: V.servicio.titulo, equipo: V.servicio.equipo, serie: V.servicio.serie, falla: V.servicio.falla, manoObra: N(V.servicio.manoObra) } : null,
       items: S.cart.map(l => ({ codigo: l.codigo, cant: l.cant, precio: l.precio, descPct: l.descPct })),
       pagos: V.pagos.filter(p => N(p.monto) > 0).map(p => ({ metodo: p.metodo, monto: N(p.monto) }))
@@ -451,9 +490,10 @@ async function devolverVentaUI(id) {
       <label class="fld"><span>Motivo</span><input id="dv_mot"></label>
       <label class="fld"><span>¿Vuelve al stock?</span><select id="dv_re"><option value="1">Sí, reingresa</option><option value="0">No (dañado / no revendible)</option></select></label></div>
     <div class="foot"><button onclick="closeModal()">Cancelar</button><button class="pri" id="dv_ok">Registrar devolución</button></div>`, true);
+  const rid = newRid();
   $('#dv_ok').onclick = async () => {
     const items = $$('[data-dev]').map(i => ({ codigo: i.dataset.dev, cant: N(i.value) })).filter(i => i.cant > 0);
-    const res = await act(() => call('devolverVenta', { id, items, metodo: $('#dv_m').value, motivo: $('#dv_mot').value, reingresa: $('#dv_re').value === '1' }));
+    const res = await act(() => call('devolverVenta', { _rid: rid, id, items, metodo: $('#dv_m').value, motivo: $('#dv_mot').value, reingresa: $('#dv_re').value === '1' }));
     if (!res) return;
     closeModal(); toast('Devolución registrada: ' + money(res.total)); S.tab.ventas = 'hist'; go('ventas');
   };
@@ -461,13 +501,14 @@ async function devolverVentaUI(id) {
 
 /* ===================== COMPRAS Y ÓRDENES ===================== */
 VIEWS.compras = async main => {
+  // Los pedidos a proveedores se arman desde Productos (o desde Reposición): una sola forma de hacerlo.
+  if (S.tab.compras === 'orden') S.tab.compras = 'ordenes';
   const cur = S.tab.compras || 'nueva';
   main.innerHTML = `<div class="top"><h2>Compras</h2></div>` +
-    tabsHTML('compras', [['nueva', 'Entrada de mercadería'], ['hist', 'Historial'], ['orden', 'Nueva orden de compra'], ['ordenes', 'Órdenes']], cur) + '<div id="cb"></div>';
+    tabsHTML('compras', [['nueva', 'Entrada de mercadería'], ['ordenes', 'Órdenes'], ['hist', 'Historial']], cur) + '<div id="cb"></div>';
   bindTabs(main, 'compras', () => VIEWS.compras(main));
   const box = $('#cb');
   if (cur === 'nueva') docBuilder(box, 'compra');
-  else if (cur === 'orden') docBuilder(box, 'orden');
   else if (cur === 'hist') await listaCompras(box);
   else await listaOrdenes(box);
 };
@@ -475,9 +516,10 @@ function docBuilder(root, mode) {
   S.scanSel = '#d_q';
   const D = S.doc[mode], isC = mode === 'compra';
   root.innerHTML = `<div class="card"><div class="form">
-    <label class="fld"><span>Proveedor</span><select id="d_prov"><option value="">— elegir —</option>${S.provs.filter(p => p.Activo !== 'NO').map(p => `<option value="${esc(p.ID)}" ${p.ID === D.proveedorId ? 'selected' : ''}>${esc(p.Nombre)}</option>`).join('')}</select></label>
+    <div class="row" style="align-items:flex-end"><label class="fld grow"><span>Proveedor</span><select id="d_prov"><option value="">— elegir —</option>${S.provs.filter(p => p.Activo !== 'NO').map(p => `<option value="${esc(p.ID)}" ${p.ID === D.proveedorId ? 'selected' : ''}>${esc(p.Nombre)}</option>`).join('')}</select></label>
+      <button type="button" class="sm" id="d_newprov" title="Cargar un proveedor nuevo sin salir">+ Proveedor</button></div>
     ${isC ? `<label class="fld"><span>Factura / remisión Nº</span><input id="d_fac" value="${esc(D.factura)}"></label>` : ''}
-    <label class="fld"><span>Observación</span><input id="d_obs" value="${esc(D.obs)}"></label></div></div>
+    <label class="fld"><span>Observación</span><input id="d_obs" value="${esc(D.obs)}"></label></div><div id="d_aviso"></div></div>
     <div class="card"><div class="row"><div class="search grow"><input id="d_q" placeholder="Pasá el lector o buscá el producto y Enter (3*código = 3 unidades)" autocomplete="off"><div class="sug" id="d_sug" hidden></div></div>
       <button id="d_new">+ Producto nuevo</button></div></div>
     <div id="d_lines"></div><div id="d_foot"></div>`;
@@ -490,7 +532,8 @@ function docBuilder(root, mode) {
   };
   const miss = text => {
     beep(false);
-    if (window.confirm(`No existe el código "${text}". ¿Crear el producto?`)) openProductForm({ Codigo: text, CodigoBarras: /^\d{6,}$/.test(text) ? text : '' }, p => add(p, 1));
+    // El costo y el stock se cargan en la línea de la compra: el formulario no los pide dos veces.
+    if (window.confirm(`No existe el código "${text}". ¿Crear el producto?`)) openProductForm({ Codigo: text, CodigoBarras: /^\d{6,}$/.test(text) ? text : '', ProveedorID: D.proveedorId }, p => add(p, 1), { desdeCompra: true });
   };
   const lines = () => {
     const L = $('#d_lines');
@@ -526,8 +569,22 @@ function docBuilder(root, mode) {
       <button class="pri" id="d_save" ${D.items.length ? '' : 'disabled'}>${isC ? 'Registrar entrada de mercadería' : 'Crear orden de compra'}</button></div>`;
   };
   attachSearch($('#d_q'), $('#d_sug'), add, miss);
-  $('#d_new').onclick = () => openProductForm({}, p => add(p, 1));
-  $('#d_prov').onchange = e => { D.proveedorId = e.target.value; };
+  $('#d_new').onclick = () => openProductForm({ ProveedorID: D.proveedorId }, p => add(p, 1), { desdeCompra: true });
+  // Si el proveedor tiene un pedido pendiente, se ofrece recibirlo (así no se carga la misma mercadería dos veces).
+  const avisoOrden = async () => {
+    const box = $('#d_aviso');
+    if (!box) return;
+    box.innerHTML = '';
+    if (!isC || !D.proveedorId) return;
+    let ords = [];
+    try { ords = await call('listar', { tabla: 'Ordenes', limit: 200 }); } catch (err) { return; }
+    const pend = ords.filter(o => o.ProveedorID === D.proveedorId && (o.Estado === 'Pendiente' || o.Estado === 'Parcial'));
+    if (!pend.length || !$('#d_aviso')) return;
+    $('#d_aviso').innerHTML = `<p class="warnc" style="margin:.6rem 0 0">Este proveedor tiene ${pend.length === 1 ? 'un pedido pendiente' : pend.length + ' pedidos pendientes'}. Si la mercadería es de ese pedido, recibilo desde ahí: ` +
+      pend.map(o => `<button type="button" class="sm" onclick="${oc('recibirOrdenUI', o.ID)}">Recibir ${esc(o.ID)}</button>`).join(' ') + '</p>';
+  };
+  $('#d_prov').onchange = e => { D.proveedorId = e.target.value; avisoOrden(); };
+  $('#d_newprov').onclick = () => editarContacto('Proveedores', null, id => { D.proveedorId = id; docBuilder(root, mode); });
   if (isC) $('#d_fac').oninput = e => { D.factura = e.target.value; };
   $('#d_obs').oninput = e => { D.obs = e.target.value; };
   $('#d_lines').addEventListener('input', e => {
@@ -552,8 +609,9 @@ function docBuilder(root, mode) {
     e.target.disabled = true;
     const malo = D.items.find(i => i.modo === 'p' && (N(i.porPaq) < 2 || N(i.porPaq) !== Math.floor(N(i.porPaq)) || N(i.cant) !== Math.floor(N(i.cant))));
     if (malo) { e.target.disabled = false; return toast(`"${byCode(malo.codigo).Nombre}": indicá paquetes enteros y cuántas unidades (2 o más) trae cada uno.`, true); }
-    const payload = { proveedorId: D.proveedorId, factura: D.factura, obs: D.obs, items: D.items.map(i => i.modo === 'p' ? { codigo: i.codigo, paq: N(i.cant), porPaq: N(i.porPaq), costoPaq: N(i.costo), precio: N(i.precio) } : { codigo: i.codigo, cant: N(i.cant), costo: N(i.costo), precio: N(i.precio) }) };
-    const r = await act(() => call(isC ? 'compra' : 'crearOrden', payload));
+    if (!D.rid) D.rid = newRid();
+    const payload = { _rid: D.rid, proveedorId: D.proveedorId, factura: D.factura, obs: D.obs, items: D.items.map(i => i.modo === 'p' ? { codigo: i.codigo, paq: N(i.cant), porPaq: N(i.porPaq), costoPaq: N(i.costo), precio: N(i.precio) } : { codigo: i.codigo, cant: N(i.cant), costo: N(i.costo), precio: N(i.precio) }) };
+    const r = await act(() => conFactura(isC ? 'compra' : 'crearOrden', payload));
     e.target.disabled = false;
     if (!r) return;
     S.doc[mode] = { proveedorId: '', factura: '', obs: '', items: [] };
@@ -561,7 +619,18 @@ function docBuilder(root, mode) {
     else { toast('Orden creada: ' + r.orden.ID); imprimirOrden(r.orden.ID); S.tab.compras = 'ordenes'; go('compras'); }
   });
   lines();
+  avisoOrden();
   $('#d_q').focus();
+}
+/* Si la factura ya se cargó, pregunta antes de registrarla de nuevo. */
+async function conFactura(action, payload) {
+  try { return await call(action, payload); }
+  catch (err) {
+    const m = /^FACTURA_REPETIDA\|[^|]*\|(.*)$/.exec(err.message);
+    if (!m) throw err;
+    if (!(await askConfirm(m[1] + ' ¿Registrarla igual?'))) return null;
+    return call(action, Object.assign({}, payload, { confirmarFactura: true }));
+  }
 }
 async function listaCompras(box) {
   const f = S.tab.comprasF || (S.tab.comprasF = { desde: daysAgo(29), hasta: today() });
@@ -588,16 +657,17 @@ async function verCompra(id) {
     <div class="foot"><button onclick="closeModal()">Cerrar</button>
     ${c.Estado !== 'Anulada' ? `<button class="dng" onclick="${oc('anularCompraUI', id)}">Anular compra</button><button id="dc_ok">Devolver al proveedor lo indicado</button>` : ''}</div>`, true);
   const ok = $('#dc_ok');
+  const rid = newRid();
   if (ok) ok.onclick = async () => {
     const items = $$('[data-dev]').map(i => ({ codigo: i.dataset.dev, cant: N(i.value) })).filter(i => i.cant > 0);
     if (!items.length) return toast('Indicá cantidades a devolver.', true);
     const motivo = window.prompt('Motivo de la devolución al proveedor:') || '';
-    if (!(await act(() => call('devolverCompra', { id, items, motivo })))) return;
+    if (!(await act(() => call('devolverCompra', { _rid: rid, id, items, motivo })))) return;
     closeModal(); toast('Devolución al proveedor registrada'); go('compras');
   };
 }
 async function anularCompraUI(id) {
-  const motivo = window.prompt('Motivo de la anulación (se descuenta del stock lo ingresado):');
+  const motivo = window.prompt('Motivo de la anulación (se descuenta del stock lo ingresado; si venía de un pedido, lo anulado vuelve a quedar pendiente):');
   if (motivo === null) return;
   if (!(await act(() => call('anularCompra', { id, motivo })))) return;
   closeModal(); toast('Compra anulada'); go('compras');
@@ -605,7 +675,8 @@ async function anularCompraUI(id) {
 async function listaOrdenes(box) {
   const rows = await act(() => call('listar', { tabla: 'Ordenes' }));
   if (!rows) return;
-  box.innerHTML = table([{ h: 'Orden', f: r => esc(r.ID), nw: 1 }, { h: 'Fecha', f: r => esc(short(r.Fecha)), nw: 1 }, { h: 'Proveedor', f: r => esc(r.Proveedor) },
+  box.innerHTML = `<div class="row" style="margin-bottom:.6rem"><p class="muted grow" style="margin:0">Los pedidos se arman desde Productos: marcá los productos y tocá "Pedido de compra" (o usá Inventario → Reposición).</p>
+    <button class="pri" onclick="S.tab.prodSel=[];go('productos')">+ Nuevo pedido</button></div>` + table([{ h: 'Orden', f: r => esc(r.ID), nw: 1 }, { h: 'Fecha', f: r => esc(short(r.Fecha)), nw: 1 }, { h: 'Proveedor', f: r => esc(r.Proveedor) },
     { h: 'Total', r: 1, f: r => gs(r.Total) }, { h: 'Estado', f: r => estadoBadge(r.Estado) },
     { h: '', nw: 1, f: r => `<button class="sm" onclick="${oc('imprimirOrden', r.ID)}">Imprimir</button> ` + (r.Estado === 'Pendiente' || r.Estado === 'Parcial' ? `<button class="sm pri" onclick="${oc('recibirOrdenUI', r.ID)}">Recibir</button> <button class="sm dng" onclick="${oc('cancelarOrden', r.ID, r.Estado)}">${r.Estado === 'Parcial' ? 'Cerrar saldo' : 'Cancelar'}</button>` : '') }],
     rows, { empty: 'Todavía no hay órdenes de compra.' });
@@ -631,10 +702,11 @@ async function recibirOrdenUI(id) {
       { h: 'Costo unit.', r: 1, f: i => `<input type="number" min="0" data-rk="${esc(i.Codigo)}" value="${i.Costo}">` }], r.items)}
     <div class="form" style="margin-top:.8rem"><label class="fld"><span>Factura / remisión Nº</span><input id="ro_fac"></label></div>
     <div class="foot"><button onclick="closeModal()">Cancelar</button><button class="pri" id="ro_ok">Ingresar al stock</button></div>`, true);
+  const rid = newRid();
   $('#ro_ok').onclick = async () => {
     const items = r.items.map(i => ({ codigo: i.Codigo, cant: N($(`[data-rc="${i.Codigo}"]`).value), costo: N($(`[data-rk="${i.Codigo}"]`).value) })).filter(i => i.cant > 0);
     if (!items.length) return toast('No hay cantidades recibidas.', true);
-    const res = await act(() => call('recibirOrden', { id, factura: $('#ro_fac').value, items }));
+    const res = await act(() => conFactura('recibirOrden', { _rid: rid, id, factura: $('#ro_fac').value, items }));
     if (!res) return;
     closeModal(); toast(res.estado === 'Recibida' ? 'Orden recibida completa e ingresada al stock' : 'Entrega parcial ingresada. La orden queda pendiente del saldo.'); go('compras');
   };

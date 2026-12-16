@@ -5,26 +5,29 @@ const UNIDADES = ['Unidad', 'Par', 'Docena', 'Caja', 'Pack', 'Set', 'Metro', 'Kg
 const categorias = () => Array.from(new Set(S.prods.map(p => p.Categoria).filter(Boolean))).sort();
 
 /* ===================== PRODUCTOS ===================== */
-function productFields(esNuevo) {
+/* desdeCompra: el costo y la cantidad se cargan en la línea de la compra, así que el formulario no los pide. */
+function productFields(esNuevo, desdeCompra) {
   return [
-    { k: 'Codigo', label: 'Código interno' + (esNuevo ? ' (vacío = automático)' : ''), ro: !esNuevo },
-    { k: 'CodigoBarras', label: 'Código de barras', extra: '<button type="button" class="sm" style="margin-top:.2rem" onclick="$(\'#f_CodigoBarras\').value=ean13()">Generar código propio</button>' },
     { k: 'Nombre', label: 'Nombre', full: true },
+    { k: 'CodigoBarras', label: 'Código de barras', extra: '<button type="button" class="sm" style="margin-top:.2rem" onclick="$(\'#f_CodigoBarras\').value=ean13()">Generar código propio</button>' },
     { k: 'Categoria', label: 'Categoría', list: 'dl-cats' },
-    { k: 'Unidad', label: 'Unidad', options: UNIDADES, def: 'Unidad' },
-    { k: 'Tipo', label: 'Tipo', options: ['Reventa', 'Insumo', 'Terminado'], def: 'Reventa' },
-    { k: 'ProveedorID', label: 'Proveedor habitual', options: [{ v: '', l: '— ninguno —' }].concat(S.provs.filter(p => p.Activo !== 'NO').map(p => ({ v: p.ID, l: p.Nombre }))) },
+    { k: 'Codigo', label: 'Código interno' + (esNuevo ? ' (vacío = automático)' : ''), ro: !esNuevo, adv: true },
+    { k: 'Unidad', label: 'Unidad', options: UNIDADES, def: 'Unidad', adv: true },
+    { k: 'Tipo', label: 'Tipo', options: ['Reventa', 'Insumo', 'Terminado'], def: 'Reventa', adv: true },
+    { k: 'ProveedorID', label: 'Proveedor habitual', options: [{ v: '', l: '— ninguno —' }].concat(S.provs.filter(p => p.Activo !== 'NO').map(p => ({ v: p.ID, l: p.Nombre }))), adv: true },
     { k: 'Costo', label: 'Costo (IVA incl.)', type: 'number', min: 0, def: 0 },
     { k: 'Margen', label: 'Margen deseado %', type: 'number', min: 0, step: 'any', def: N(S.cfg.MargenSugerido) || 40,
       extra: '<button type="button" class="sm" style="margin-top:.2rem" onclick="calcPrecio()">Calcular precio de venta</button>' },
     { k: 'Precio', label: 'Precio de venta (IVA incl.)', type: 'number', min: 0, def: 0 },
     { k: 'IVA', label: 'IVA %', options: [{ v: 10, l: '10 %' }, { v: 5, l: '5 %' }, { v: 0, l: 'Exento' }], def: 10 },
-    { k: 'StockMin', label: 'Stock mínimo (alerta)', type: 'number', min: 0, step: 'any', def: 0 },
-    { k: 'UnidPaq', label: 'Unidades por paquete (vacío = no se compra por paquete)', type: 'number', min: 0, step: 1, def: '' }
-  ].concat(esNuevo ? [{ k: 'StockInicial', label: 'Stock inicial', type: 'number', min: 0, step: 'any', def: 0 }] : []);
+    { k: 'StockMin', label: 'Stock mínimo (alerta)', type: 'number', min: 0, step: 'any', def: 0, adv: true },
+    { k: 'UnidPaq', label: 'Unidades por paquete (vacío = no se compra por paquete)', type: 'number', min: 0, step: 1, def: '', adv: true }
+  ].concat(esNuevo ? [{ k: 'StockInicial', label: 'Stock inicial', type: 'number', min: 0, step: 'any', def: 0 }] : [])
+    .filter(f => !(desdeCompra && ['Costo', 'Margen', 'StockInicial'].indexOf(f.k) >= 0));
 }
 /* Precio sugerido = costo / (1 − margen), redondeado a 500 Gs. */
 function calcPrecio() {
+  if (!$('#f_Costo')) return;
   const costo = N($('#f_Costo').value), m = N($('#f_Margen').value);
   if (costo <= 0) return toast('Cargá primero el costo.', true);
   if (m < 0 || m >= 100) return toast('El margen debe estar entre 0 y 99.', true);
@@ -33,7 +36,7 @@ function calcPrecio() {
 }
 function mostrarMargen() {
   const el = $('#mgnow');
-  if (!el) return;
+  if (!el || !$('#f_Costo')) return;
   const c = N($('#f_Costo').value), pr = N($('#f_Precio').value);
   el.innerHTML = pr > 0 ? (c > pr ? '<span class="bad">⚠ el costo supera al precio</span>' : `Margen actual: <b>${Math.round((pr - c) / pr * 100)} %</b> · ganancia ${gs(pr - c)}`) : '';
 }
@@ -87,22 +90,23 @@ function fotoBind() {
   ['#f_Nombre', '#f_Categoria'].forEach(id => $(id) && $(id).addEventListener('input', () => { if (!FOTO.data) fotoRefresh(); }));
   fotoRefresh();
 }
-function openProductForm(prefill, after) {
+function openProductForm(prefill, after, opts) {
+  opts = opts || {};
   const ex = prefill && prefill.Codigo ? byCode(prefill.Codigo) : null;
   const vals = Object.assign({}, ex || {}, prefill && !ex ? prefill : {});
   FOTO = { data: null, original: null, quitar: false, ex };
-  openForm(ex ? 'Editar producto' : 'Nuevo producto', productFields(!ex), vals, async o => {
+  openForm(ex ? 'Editar producto' : 'Nuevo producto', productFields(!ex, opts.desdeCompra && !ex), vals, async o => {
     if (ex) o.Codigo = ex.Codigo;
     delete o.Margen;
     if (N(o.Precio) > 0 && N(o.Costo) > N(o.Precio) && !(await askConfirm('El costo es mayor que el precio de venta: se vendería con pérdida. ¿Guardar igual?'))) throw new Error('Revisá el costo y el precio.');
     ['Costo', 'Precio', 'StockMin', 'StockInicial', 'UnidPaq'].forEach(k => { if (o[k] === '') o[k] = 0; });
     o.IVA = N(o.IVA);
-    const r = await call('guardar', { tabla: 'Productos', data: o });
+    // "nuevo" evita pisar sin querer un producto que ya tiene ese código; el servidor devuelve el producto guardado.
+    const r = await call('guardar', { tabla: 'Productos', data: o, nuevo: !ex });
     try {
       if (FOTO.data) await call('subirFoto', { codigo: r.codigo, imagen: FOTO.data });
       else if (FOTO.quitar && ex && ex.Foto) await call('quitarFoto', { codigo: r.codigo });
     } catch (e) { toast('El producto se guardó, pero la foto no se pudo subir: ' + e.message, true); }
-    await load();
     toast(ex ? 'Producto actualizado' : 'Producto creado');
     if (after) after(byCode(r.codigo));
     else if (S.view === 'productos') go('productos');
@@ -111,7 +115,7 @@ function openProductForm(prefill, after) {
     after: () => {
       $('#f_Precio').parentElement.insertAdjacentHTML('beforeend', '<small id="mgnow" class="muted"></small>');
       $('#f_Precio').addEventListener('input', mostrarMargen);
-      $('#f_Costo').addEventListener('input', mostrarMargen);
+      if ($('#f_Costo')) $('#f_Costo').addEventListener('input', mostrarMargen);
       mostrarMargen();
       fotoBind();
     }
@@ -121,7 +125,7 @@ VIEWS.productos = async main => {
   const F = S.tab.prodF || (S.tab.prodF = { q: '', cat: '', inact: false, low: false });
   const sel = new Set(S.tab.prodSel || []);
   S.tab.prodSel = sel;
-  main.innerHTML = `<div class="top"><h2>Productos</h2><button id="p_prc">% Actualizar precios</button><button id="p_lbl">🏷 Etiquetas</button><button id="p_oc">🛒 Pedido de compra <span id="p_ocn"></span></button><button class="pri" id="p_new">+ Nuevo producto</button></div>
+  main.innerHTML = `<div class="top"><h2>Productos</h2><button id="p_lbl">🏷 Etiquetas</button><button id="p_oc">🛒 Pedido de compra <span id="p_ocn"></span></button><button class="pri" id="p_new">+ Nuevo producto</button></div>
     <div class="row" style="margin-bottom:.6rem"><input id="p_q" class="grow" placeholder="Buscar por nombre, código o código de barras" value="${esc(F.q)}">
     <select id="p_cat"><option value="">Todas las categorías</option>${categorias().map(c => `<option ${c === F.cat ? 'selected' : ''}>${esc(c)}</option>`).join('')}</select>
     <label class="row"><input type="checkbox" id="p_low" ${F.low ? 'checked' : ''}> solo bajo el mínimo</label>
@@ -133,7 +137,8 @@ VIEWS.productos = async main => {
     const rows = shown = S.prods.filter(p => (F.inact || p.Activo !== 'NO') && (!F.low || (p.Activo !== 'NO' && bajo(p))) && (!F.cat || p.Categoria === F.cat) &&
       (!t || p.Nombre.toLowerCase().includes(t) || p.Codigo.toLowerCase().includes(t) || String(p.CodigoBarras).toLowerCase().includes(t)));
     const nBajo = S.prods.filter(p => p.Activo !== 'NO' && bajo(p)).length;
-    $('#pl').innerHTML = `<p class="muted">${rows.length} producto${rows.length === 1 ? '' : 's'}${nBajo ? ` · <a href="#" id="p_selLow">${nBajo} bajo el mínimo: seleccionarlos</a>` : ''}${sel.size ? ` · <b>${sel.size} seleccionado${sel.size === 1 ? '' : 's'}</b> <a href="#" id="p_selNone">quitar selección</a>` : ''}</p>` + table([
+    const vc = rows.reduce((a, p) => a + Math.max(0, N(p.Stock)) * N(p.Costo), 0);
+    $('#pl').innerHTML = `<p class="muted">${rows.length} producto${rows.length === 1 ? '' : 's'} · stock a costo <b>${money(vc)}</b>${nBajo ? ` · <a href="#" id="p_selLow">${nBajo} bajo el mínimo: seleccionarlos</a>` : ''}${sel.size ? ` · <b>${sel.size} seleccionado${sel.size === 1 ? '' : 's'}</b> <a href="#" id="p_selNone">quitar selección</a>` : ''}</p>` + table([
       { h: `<input type="checkbox" id="p_all" title="Seleccionar todos los que se ven" style="width:auto" ${rows.length && rows.every(p => sel.has(p.Codigo)) ? 'checked' : ''}>`, raw: 1, f: p => `<input type="checkbox" data-sel="${esc(p.Codigo)}" ${sel.has(p.Codigo) ? 'checked' : ''} style="width:auto">` },
       { h: '', f: p => thumbHTML(p, 'thumb') },
       { h: 'Código', f: p => esc(p.Codigo), nw: 1 }, { h: 'Barras', f: p => esc(p.CodigoBarras) }, { h: 'Producto', f: p => esc(p.Nombre) + ' ' + pkTag(p) + (p.Activo === 'NO' ? ' ' + badge('inactivo', 'r') : '') },
@@ -163,21 +168,21 @@ VIEWS.productos = async main => {
     if (!lista.length) return toast('Marcá primero los productos del pedido (o usá "solo bajo el mínimo" y seleccionalos).', true);
     pedidoDialog(lista);
   };
-  $('#p_prc').onclick = preciosDialog;
   draw();
 };
 /* Pedido de compra desde la lista de productos: una orden por proveedor, que luego se recibe como cualquier otra. */
-function pedidoDialog(codes) {
+/* sugeridas: {codigo: unidades}, cuando viene de Reposición (cubre los días de cobertura y descuenta lo ya pedido). */
+function pedidoDialog(codes, sugeridas) {
   const provs = S.provs.filter(x => x.Activo !== 'NO');
   const filas = codes.map(c => byCode(c)).filter(Boolean).map(p => {
     const min = N(p.StockMin), st = N(p.Stock);
-    const sug = min > 0 ? Math.max(1, Math.ceil(min * 2 - st)) : 1;
+    const sug = sugeridas && N(sugeridas[p.Codigo]) > 0 ? N(sugeridas[p.Codigo]) : (min > 0 ? Math.max(1, Math.ceil(min * 2 - st)) : 1);
     const n = unidPaq(p);
     return { p, n, modo: n ? 'p' : 'u', cant: n ? Math.ceil(sug / n) : sug, costo: n ? N(p.Costo) * n : N(p.Costo), prov: provs.some(x => x.ID === p.ProveedorID) ? p.ProveedorID : '' };
   });
   const provOpts = sel => '<option value="">— elegir —</option>' + provs.map(x => `<option value="${esc(x.ID)}" ${x.ID === sel ? 'selected' : ''}>${esc(x.Nombre)}</option>`).join('');
   openModal(`<h2>Pedido de compra</h2>
-    <p class="muted">Se crea una orden por proveedor (queda en Compras → Órdenes y se recibe cuando llega la mercadería). La cantidad sugerida lleva el stock al doble del mínimo.</p>
+    <p class="muted">Se crea una orden por proveedor (queda en Compras → Órdenes y se recibe cuando llega la mercadería). ${sugeridas ? 'La cantidad sugerida viene de Reposición.' : 'La cantidad sugerida lleva el stock al doble del mínimo.'}</p>
     ${provs.length ? '' : '<p class="bad">Primero cargá al menos un proveedor (Más → Proveedores).</p>'}
     <div class="row" style="margin-bottom:.5rem"><label class="fld grow"><span>Proveedor para los productos que no tienen uno</span><select id="po_all">${provOpts('')}</select></label></div>
     <div class="tw" style="max-height:48vh"><table><thead><tr><th>Producto</th><th class="r">Stock</th><th>Proveedor</th><th class="r">Cantidad</th><th class="r">Costo unit.</th><th class="r">Subtotal</th><th></th></tr></thead>
@@ -248,7 +253,7 @@ async function toggleProducto(c) {
   const p = byCode(c);
   if (p.Activo !== 'NO' && !(await askConfirm(`¿Dar de baja "${p.Nombre}"? Se conserva el historial y se puede reactivar.`))) return;
   if (!(await act(() => call('eliminar', { tabla: 'Productos', key: { Codigo: c }, activo: p.Activo === 'NO' ? 'SI' : 'NO' })))) return;
-  await load(); go('productos');
+  go('productos');
 }
 /* Sube o baja precios en un % a una categoría, un proveedor o todo, con vista previa antes de aplicar. */
 function preciosDialog() {
@@ -280,7 +285,8 @@ function preciosDialog() {
     if (!n) throw new Error('Ningún producto cambiaría con estos filtros.');
     if (!(await askConfirm(`Se cambiará el precio de ${n} productos. Queda registrado en la hoja "CambiosPrecio". ¿Continuar?`))) throw new Error('Cancelado');
     const r = await call('ajustarPrecios', { categoria: o.categoria, proveedorId: o.proveedorId, porcentaje: N(o.porcentaje), redondeo: N(o.redondeo) });
-    await load(); toast(`Precios actualizados: ${r.cambiados} productos`); go('productos');
+    toast(`Precios actualizados: ${r.cambiados} productos.` + (r.conPrecioFijo ? ` ${r.conPrecioFijo} tienen un precio especial por lista que no cambió: revisalo abajo.` : ''), !!r.conPrecioFijo);
+    go(S.view);
   }, {
     saveLabel: 'Aplicar', intro: '<p class="muted">El cambio se aplica al precio de venta de los productos activos que coincidan.</p>',
     after: () => { $$('#gform select,#gform input').forEach(el => el.addEventListener('input', preview)); $('#gform').insertAdjacentHTML('beforeend', '<div id="prv" style="margin-top:.8rem"></div>'); preview(); }
@@ -306,70 +312,34 @@ function labelsDialog(codes) {
 
 /* ===================== INVENTARIO ===================== */
 VIEWS.inventario = async main => {
-  const cur = S.tab.inv || 'stock';
+  // El stock de cada producto se ve en Productos; la auditoría está en Datos y respaldo.
+  if (!INV[S.tab.inv] || S.tab.inv === 'audit') S.tab.inv = 'repo';
+  const cur = S.tab.inv;
   main.innerHTML = '<div class="top"><h2>Inventario</h2></div>' +
-    tabsHTML('inv', [['stock', 'Stock'], ['repo', 'Reposición'], ['frec', 'Entradas y salidas'], ['mov', 'Movimientos'], ['aj', 'Ajustes y mermas'], ['conteo', 'Conteo físico'], ['transf', 'Transformar'], ['audit', 'Auditoría']], cur) + '<div id="ib"></div>';
+    tabsHTML('inv', [['repo', 'Reposición'], ['aj', 'Ajustes y mermas'], ['conteo', 'Conteo físico'], ['transf', 'Transformar'], ['mov', 'Movimientos']], cur) + '<div id="ib"></div>';
   bindTabs(main, 'inv', () => VIEWS.inventario(main));
   await INV[cur]($('#ib'));
 };
 const INV = {};
 
-INV.stock = box => {
-  const F = S.tab.stockF || (S.tab.stockF = { q: '', low: false });
-  box.innerHTML = `<div class="row" style="margin-bottom:.6rem"><input id="s_q" class="grow" placeholder="Buscar" value="${esc(F.q)}"><label class="row"><input type="checkbox" id="s_low" ${F.low ? 'checked' : ''}> solo stock bajo</label></div><div id="sl"></div>`;
-  const draw = () => {
-    const t = F.q.toLowerCase();
-    const rows = S.prods.filter(p => p.Activo !== 'NO' && (!F.low || (N(p.StockMin) > 0 && N(p.Stock) <= N(p.StockMin))) &&
-      (!t || p.Nombre.toLowerCase().includes(t) || p.Codigo.toLowerCase().includes(t) || String(p.CodigoBarras).toLowerCase().includes(t)));
-    const vc = rows.reduce((a, p) => a + Math.max(0, N(p.Stock)) * N(p.Costo), 0);
-    const vv = rows.reduce((a, p) => a + Math.max(0, N(p.Stock)) * N(p.Precio), 0);
-    $('#sl').innerHTML = `<p class="muted">${rows.length} productos · a costo <b>${money(vc)}</b> · a precio de venta <b>${money(vv)}</b></p>` + table([
-      { h: 'Código', f: p => esc(p.Codigo), nw: 1 }, { h: 'Producto', f: p => esc(p.Nombre) }, { h: 'Categoría', f: p => esc(p.Categoria) },
-      { h: 'Stock', r: 1, f: p => `<b>${qty(p.Stock)}</b> <span class="muted">${esc(p.Unidad)}</span> ${pkTag(p)}${unidPaq(p) && N(p.Stock) >= unidPaq(p) ? `<br><small class="muted">= ${Math.floor(N(p.Stock) / unidPaq(p))} paq${N(p.Stock) % unidPaq(p) ? ' y ' + qty(N(p.Stock) % unidPaq(p)) + ' u' : ''}</small>` : ''}` }, { h: 'Mínimo', r: 1, f: p => qty(p.StockMin) },
-      { h: 'Valor a costo', r: 1, f: p => gs(Math.max(0, N(p.Stock)) * N(p.Costo)) },
-      { h: '', f: p => (N(p.StockMin) > 0 && N(p.Stock) <= N(p.StockMin) ? badge('bajo', 'r') + ' ' : '') + `<button class="sm" onclick="${oc('ajusteRapido', p.Codigo)}">Ajustar</button>` }
-    ], rows, { empty: 'Sin productos.', rowCls: p => N(p.StockMin) > 0 && N(p.Stock) <= N(p.StockMin) ? 'low' : '' });
-  };
-  $('#s_q').oninput = e => { F.q = e.target.value; draw(); };
-  $('#s_low').onchange = e => { F.low = e.target.checked; draw(); };
-  draw();
-};
-function ajusteRapido(code) {
-  S.tab.ajPre = code; S.tab.inv = 'aj'; go('inventario');
-}
-
 INV.repo = async box => {
   const rows = await call('alertas');
   if (!rows.length) { box.innerHTML = '<div class="card okc center">✔ Ningún producto está en o por debajo de su stock mínimo.</div>'; return; }
-  box.innerHTML = `<p class="muted">Productos en o bajo el mínimo. La cantidad sugerida cubre ${esc(S.cfg.DiasCobertura || 30)} días según lo vendido en los últimos 30 días (o el doble del mínimo) y ya descuenta lo que está en camino en órdenes pendientes. Se crea una orden por proveedor.</p>` +
+  box.innerHTML = `<p class="muted">Productos en o bajo el mínimo. La cantidad sugerida cubre ${esc(S.cfg.DiasCobertura || 30)} días según lo vendido en los últimos 30 días (o el doble del mínimo) y ya descuenta lo que está en camino en órdenes pendientes. En el paso siguiente revisás proveedores, cantidades y costos.</p>` +
     table([
       { h: '', f: r => `<input type="checkbox" data-rc="${esc(r.codigo)}" ${N(r.sugerida) > 0 ? 'checked' : ''} style="width:auto">` }, { h: 'Producto', f: r => esc(r.producto) },
       { h: 'Stock', r: 1, f: r => `<span class="bad">${qty(r.stock)}</span>` }, { h: 'Mín.', r: 1, f: r => qty(r.minimo) }, { h: 'Vendido 30d', r: 1, f: r => qty(r.vendido30) },
       { h: 'En camino', r: 1, f: r => N(r.pedido) > 0 ? `<span class="okc">${qty(r.pedido)}</span>` : '<span class="muted">—</span>' },
       { h: 'Pedir', r: 1, f: r => `<input type="number" min="0" step="any" data-rq="${esc(r.codigo)}" value="${r.sugerida}">` },
       { h: 'Proveedor', f: r => r.proveedor ? esc(r.proveedor) : badge('sin proveedor', 'y') }
-    ], rows) + '<div class="row" style="margin-top:.8rem"><button class="pri" id="r_go">Crear órdenes de compra</button></div>';
-  $('#r_go').onclick = async () => {
+    ], rows) + '<div class="row" style="margin-top:.8rem"><button class="pri" id="r_go">Armar pedido de compra</button></div>';
+  $('#r_go').onclick = () => {
     const items = $$('[data-rc]').filter(c => c.checked).map(c => ({ codigo: c.dataset.rc, cant: N($(`[data-rq="${c.dataset.rc}"]`).value) })).filter(i => i.cant > 0);
     if (!items.length) return toast('Elegí al menos un producto.', true);
-    const r = await act(() => call('ordenesSugeridas', { items }));
-    if (!r) return;
-    let m = r.creadas.length ? `Órdenes creadas: ${r.creadas.join(', ')}. ` : '';
-    if (r.sinProveedor.length) m += `Sin proveedor asignado (editá el producto): ${r.sinProveedor.join(', ')}.`;
-    toast(m || 'Nada para crear', !r.creadas.length);
-    if (r.creadas.length) { S.tab.compras = 'ordenes'; go('compras'); }
+    const sug = {};
+    items.forEach(i => { sug[i.codigo] = i.cant; });
+    pedidoDialog(items.map(i => i.codigo), sug);
   };
-};
-
-INV.frec = async box => {
-  const dias = S.tab.frecDias || 90;
-  box.innerHTML = `<div class="row" style="margin-bottom:.6rem"><span>Período:</span><select id="f_d">${[30, 90, 180, 365].map(d => `<option value="${d}" ${d === dias ? 'selected' : ''}>últimos ${d} días</option>`).join('')}</select></div><div id="fr"><p class="muted">Cargando…</p></div>`;
-  $('#f_d').onchange = e => { S.tab.frecDias = N(e.target.value); setTimeout(() => INV.frec(box), 0); };
-  const rows = await call('rotacion', { dias });
-  const top = (key, keyN) => rows.filter(r => r[keyN] > 0).sort((a, b) => b[keyN] - a[keyN] || b[key] - a[key]).slice(0, 15);
-  const tbl = (key, keyN, lbl) => table([{ h: 'Producto', f: r => esc(r.producto) }, { h: 'Veces', r: 1, f: r => r[keyN] }, { h: lbl, r: 1, f: r => qty(r[key]) }, { h: 'Stock actual', r: 1, f: r => qty(r.stock) }], top(key, keyN), { empty: 'Sin movimientos en el período.' });
-  $('#fr').innerHTML = `<div class="grid g2"><div><h3>Salidas más frecuentes</h3>${tbl('salidas', 'salidasN', 'Unidades salidas')}</div><div><h3>Entradas más frecuentes</h3>${tbl('entradas', 'entradasN', 'Unidades entradas')}</div></div>
-    <p class="muted" style="margin-top:.6rem">Incluye ventas, compras, devoluciones, anulaciones y transformaciones. "Veces" es la cantidad de operaciones.</p>`;
 };
 
 INV.mov = async box => {
@@ -438,7 +408,7 @@ INV.conteo = box => {
     if (!(await askConfirm(`¿Aplicar el conteo de ${items.length} productos? El stock del sistema se ajusta a lo contado.`))) return;
     const r = await act(() => call('conteoLote', { items, motivo: 'Conteo físico' }));
     if (!r) return;
-    toast(`Conteo aplicado: ${r.ajustados} productos ajustados`); S.tab.inv = 'stock'; go('inventario');
+    toast(`Conteo aplicado: ${r.ajustados} productos ajustados`); go('productos');
   };
   draw();
 };
@@ -518,14 +488,15 @@ INV.transf = box => {
     const nombre = window.prompt('Nombre de la receta:', T.rec ? (rec() || {}).Nombre : '');
     if (!nombre) return;
     act(async () => {
-      await call('guardar', { tabla: 'Recetas', data: { ID: T.rec || '', Nombre: nombre, CodigoFinal: T.final, Rinde: T.rec ? (rec() || {}).Rinde : (N(T.cant) || 1), Insumos: insumos().map(i => ({ codigo: i.codigo, cant: N(i.cant) })) } });
-      await load(); toast('Receta guardada'); INV.transf(box);
+      const r = await call('guardar', { tabla: 'Recetas', data: { ID: T.rec || '', Nombre: nombre, CodigoFinal: T.final, Rinde: T.rec ? (rec() || {}).Rinde : (N(T.cant) || 1), Insumos: insumos().map(i => ({ codigo: i.codigo, cant: N(i.cant) })) } });
+      if (r && r.codigo) T.rec = r.codigo;
+      toast('Receta guardada'); INV.transf(box);
     });
   };
   if ($('#t_del')) $('#t_del').onclick = async () => {
     if (!(await askConfirm('¿Eliminar la receta?'))) return;
     if (!(await act(() => call('eliminar', { tabla: 'Recetas', key: { ID: T.rec } })))) return;
-    T.rec = ''; await load(); INV.transf(box);
+    T.rec = ''; INV.transf(box);
   };
   insDraw();
 };

@@ -86,7 +86,7 @@ Al crear un producto desde el celular, "Sacar foto" abre la cámara trasera.
 ## Fotos e inteligencia artificial
 
 - Las fotos funcionan sin IA. Sin una foto, el producto muestra un cuadro de color con la inicial.
-- La IA es opcional: en *Configuración → Configurar IA y fotos…* se carga la clave y se elige el servicio. Las claves se guardan en las propiedades
+- Desde la versión 2.1 la IA está apagada (ver *Novedades*). Con `IA_HABILITADA=SI`: es opcional; en *Configuración → Configurar IA y fotos…* se carga la clave y se elige el servicio. Las claves se guardan en las propiedades
   del script (no en la hoja) y nunca vuelven a mostrarse. Los errores del servicio no incluyen la clave.
 - **Gemini** y **OpenAI** pueden editar imágenes. **Claude (Anthropic) no genera imágenes**: su clave puede guardarse y probarse, pero no se ofrece para mejorar fotos.
 - Los planes gratuitos de estos servicios suelen no incluir imágenes y los de pago cobran por uso: revisá las condiciones y los modelos vigentes
@@ -125,6 +125,46 @@ Después de editar cualquier `.html` hay que regenerar `Manifest.gs` (`node stoc
 - **Órdenes de compra**: la recepción puede ser parcial (estado Parcial) y la reposición sugerida descuenta lo que ya viene en camino.
 - **Hojas grandes**: las pestañas se amplían solas al llegar al límite de filas de Google Sheets.
 
+## Novedades de la versión 2.1 (diciembre de 2026)
+
+**Cargas repetidas y datos que se pedían dos veces**
+- Cada venta, compra, devolución y recepción de orden lleva un identificador propio: si se toca dos veces el botón o se corta internet y se reintenta, el servidor la registra **una sola vez**. Los botones quedan desactivados mientras se guarda.
+- Compras: si la misma factura del mismo proveedor ya está cargada, avisa y pregunta antes de registrarla de nuevo.
+- Compras: al elegir el proveedor avisa si tiene órdenes pendientes, con botón *Recibir* (así no se carga como compra suelta lo que ya estaba pedido).
+- Productos: un código que ya existe ya no pisa al producto anterior; avisa. Importar productos sin código los reconoce por código de barras o nombre en vez de duplicarlos.
+- Clientes y proveedores se pueden crear sin salir de la venta o de la compra (*+ Cliente*, *+ Proveedor*) y quedan elegidos.
+- Al registrar una compra, el producto aprende su proveedor y las unidades por paquete si no las tenía.
+- Producto nuevo desde una compra: no pide costo, margen ni stock inicial (los pone la compra).
+
+**Más rápido**
+- Después de guardar ya no se recarga todo: el servidor devuelve solo lo que cambió. Cambiar de pantalla muestra los datos al instante y actualiza el stock en segundo plano.
+- El panel y los reportes se guardan unos minutos y se recalculan solo cuando cambia algún dato.
+- El login trae los datos iniciales en la misma llamada.
+
+**Correcciones**
+- Ganancia y margen de reportes y panel ahora se calculan **sin IVA**; el IVA y los descuentos del reporte salen del detalle real de cada venta.
+- Una venta con un cliente que fue borrado ya no se carga en silencio a "Consumidor final": avisa.
+- Devolución de venta sin reingreso: el stock vuelve y queda anotado como merma (antes no quedaba registro).
+- Anular una compra que vino de una orden reabre la orden (Pendiente o Parcial). Devolver una compra marca la compra como *Devuelta* o *Devolución parcial*.
+- No se puede borrar una lista de precios que usan clientes o precios especiales.
+- Al actualizar precios por porcentaje informa cuántos productos tienen precio fijo de lista y no cambiaron.
+- La sesión dura 6 horas **desde el último uso** (antes cortaba a las 6 horas aunque se estuviera usando). El bloqueo por intentos fallidos tiene un tope de 15 minutos.
+
+**Menús más simples**
+- Compras: *Nueva compra*, *Órdenes* e *Historial* (el pedido sugerido se arma desde *Inventario → Reposición* o desde *Productos*).
+- Inventario: *Reposición*, *Ajustes y mermas*, *Conteo físico*, *Transformar* y *Movimientos*. El stock se ve en *Productos*; la auditoría pasó a *Datos y respaldo*; *% Actualizar precios* está en *Precios y promos*.
+- Formulario de producto: arriba solo nombre, código de barras, categoría y precios; el resto en *Más opciones*.
+- Menú de la hoja: solo *Preparar hoja* y *Verificar instalación* (los respaldos siguen en *Datos y respaldo*).
+
+**Inteligencia artificial: apagada, no borrada**
+- Todo el código de IA sigue en el sistema, pero no se muestra ni responde. Para volver a activarla: en el editor de Apps Script, *Configuración del proyecto → Propiedades del script*, agregar `IA_HABILITADA` con el valor `SI`.
+
+### Cómo pasarlo al script
+1. En el editor de Apps Script, reemplazá el contenido **completo** de cada archivo por el de esta carpeta: `Code.gs`, `Manifest.gs`, `Styles.html`, `ClientCore.html`, `ClientSales.html`, `ClientStock.html` y `ClientAdmin.html` (`Index.html` y `appsscript.json` no cambian).
+2. No hace falta tocar la hoja ni ejecutar `setup`: no hay columnas nuevas.
+3. *Implementar → Administrar implementaciones → Editar → Nueva versión → Implementar*.
+4. Abrí la app y usá *Verificar instalación* (menú de la hoja): debe decir que todos los archivos coinciden.
+
 ## Actualizar una versión anterior
 
 Si actualizás desde una versión previa a los paquetes, ejecutá `setup` una vez más (no borra datos): agrega los encabezados nuevos `UnidPaq` (Productos) y `Paq`, `PorPaq` (DetalleCompras y DetalleOrdenes).
@@ -136,6 +176,7 @@ Volvé a implementar con una nueva versión; Google te pedirá aceptar los permi
 
 ```bash
 node stock-system/tests/server.test.js   # lógica del servidor con una hoja simulada
-node stock-system/tests/ui.test.js       # interfaz completa en Chromium (requiere Playwright), incluye textos hostiles y celular
+node stock-system/tests/ui-smoke.test.js # recorrido rápido de pantallas sin navegador (requiere: npm i jsdom)
+node stock-system/tests/ui.test.js       # interfaz completa en Chromium (requiere Playwright). Pendiente de actualizar a las pantallas de la versión 2.1
 node stock-system/tests/apps-script-safe.test.js   # simula el recorte de comentarios de Apps Script sobre los HTML
 ```

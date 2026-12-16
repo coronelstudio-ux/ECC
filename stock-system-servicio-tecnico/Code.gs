@@ -103,7 +103,8 @@ let _tables = {};
 let _op = '';
 let _token = '';
 let _sync = {};
-function resetRun() { _tables = {}; _op = ''; _token = ''; _sync = {}; }
+let _syncT = {}; // tablas chicas que el navegador recibe completas después de guardar (evita recargar todo)
+function resetRun() { _tables = {}; _op = ''; _token = ''; _sync = {}; _syncT = {}; }
 function dirtyTable(t) { delete _tables[t]; }
 
 function readAll(t) {
@@ -172,7 +173,7 @@ function cfgMap() {
 function setCfg(key, value) {
   const rows = readAll('Config');
   const r = rows.find(function (x) { return x.Clave === key; });
-  if (r) { sheet('Config').getRange(r._row, 2).setValue(String(value)); dirtyTable('Config'); }
+  if (r) { sheet('Config').getRange(r._row, 2).setValue(String(value)); r.Valor = String(value); }
   else appendObjs('Config', [{ Clave: key, Valor: String(value) }]);
 }
 function publicCfg() {
@@ -189,7 +190,7 @@ function nextSeq(name) {
   if (r) {
     const n = num(r.Valor) + 1;
     sheet('Config').getRange(r._row, 2).setValue(String(n));
-    dirtyTable('Config');
+    r.Valor = String(n);
     return n;
   }
   appendObjs('Config', [{ Clave: key, Valor: '1' }]);
@@ -250,9 +251,7 @@ function onOpen() {
     SpreadsheetApp.getUi().createMenu('Control de Stock')
       .addItem('Preparar hoja (setup)', 'setup')
       .addItem('Verificar instalación', 'verificarInstalacionMenu')
-      .addItem('Respaldar ahora', 'respaldarAhora')
-      .addItem('Activar respaldo diario', 'activarRespaldoDiario')
-      .addToUi();
+      .addToUi(); // los respaldos se hacen desde la app (Datos y respaldo); respaldarAhora() y activarRespaldoDiario() siguen disponibles desde el editor
   } catch (e) { /* sin interfaz */ }
 }
 function respaldarAhora() { return respaldar(); }
@@ -283,19 +282,26 @@ function login(code) {
   const cfg = cfgMap();
   if (!cfg.CodigoHash) return { ok: false, error: 'Falta ejecutar setup() en la hoja.' };
   if (hashCode(String(code || '').trim().slice(0, 200), cfg.Salt) !== cfg.CodigoHash) {
-    // Bloqueo progresivo: cada 5 fallos seguidos espera más (5, 10, 15… hasta 60 minutos). Frena los intentos automáticos.
+    // Bloqueo progresivo: cada 5 fallos seguidos espera más (5, 10 y como máximo 15 minutos).
+    // El tope es corto porque el bloqueo es para todos: así nadie puede dejar el sistema trabado por horas.
     const n = fails + 1;
     cache.put('fails', String(n), 21600);
-    if (n % 5 === 0) cache.put('lock', '1', Math.min(60, (n / 5) * 5) * 60);
+    if (n % 5 === 0) cache.put('lock', '1', Math.min(15, (n / 5) * 5) * 60);
     return { ok: false, error: n % 5 === 0 ? 'Demasiados intentos. Esperá unos minutos e intentá de nuevo.' : 'Código incorrecto.' };
   }
   cache.remove('fails'); cache.remove('lock');
   const token = Utilities.getUuid();
   cache.put('tok_' + token, '1', SESSION_SECONDS);
-  return { ok: true, token: token, codigoPorDefecto: cfg.CodigoDefault === 'SI' };
+  // Los datos iniciales viajan con el ingreso: un viaje al servidor en vez de dos.
+  let boot = null;
+  try { boot = bootstrap(); } catch (e) { boot = null; }
+  return { ok: true, token: token, codigoPorDefecto: cfg.CodigoDefault === 'SI', boot: boot };
 }
 function checkToken(token) {
-  if (!token || !CacheService.getScriptCache().get('tok_' + token)) throw new Error('SESION');
+  const cache = CacheService.getScriptCache();
+  if (!token || !cache.get('tok_' + token)) throw new Error('SESION');
+  // Mientras se usa, la sesión se renueva: no se corta a mitad del día.
+  cache.put('tok_' + token, '1', SESSION_SECONDS);
 }
 
 // ---------------------------------------------------------------- dispatcher
@@ -319,13 +325,17 @@ function actions_() {
     venta: [venta, true], anularVenta: [anularVenta, true], devolverVenta: [devolverVenta, true],
     compra: [compra, true], anularCompra: [anularCompra, true], devolverCompra: [devolverCompra, true],
     crearOrden: [crearOrden, true], estadoOrden: [estadoOrden, true], recibirOrden: [recibirOrden, true],
-    ordenesSugeridas: [ordenesSugeridas, true],
     ajustar: [ajustar, true], conteoLote: [conteoLote, true], transformar: [transformar, true],
     corregirStock: [corregirStock, true], ajustarPrecios: [ajustarPrecios, true],
     guardarConfig: [guardarConfig, true], cambiarCodigo: [cambiarCodigo, true],
-    respaldar: [respaldar, true], respaldoDiario: [respaldoDiario, false], pedidoCompra: [pedidoCompra, true], cerrarSesion: [cerrarSesion, false]
+    respaldar: [respaldar, false], respaldoDiario: [respaldoDiario, false], pedidoCompra: [pedidoCompra, true], cerrarSesion: [cerrarSesion, false]
   };
 }
+
+/** Acciones de la inteligencia artificial: el código queda, pero están apagadas hasta activarlas (ver iaHabilitada). */
+const IA_ACCIONES = ['iaEstado', 'guardarIA', 'probarIA', 'mejorarFoto'];
+/** Para volver a usar la IA: en el editor, Configuración del proyecto → Propiedades del script → IA_HABILITADA = SI. */
+function iaHabilitada() { return PropertiesService.getScriptProperties().getProperty('IA_HABILITADA') === 'SI'; }
 
 function api(token, action, p) {
   let lock = null;
@@ -333,16 +343,37 @@ function api(token, action, p) {
   try {
     checkToken(token);
     _token = token;
-    _op = CacheService.getScriptCache().get('op_' + token) || '';
+    const cache = CacheService.getScriptCache();
+    _op = cache.get('op_' + token) || '';
+    if (_op) cache.put('op_' + token, _op, SESSION_SECONDS);
     const entry = actions_()[action];
     if (!entry) throw new Error('Acción desconocida: ' + action);
+    if (IA_ACCIONES.indexOf(action) >= 0 && !iaHabilitada()) throw new Error('La función de inteligencia artificial está desactivada.');
+    p = Object.assign({}, p || {});
+    // Operación repetida (doble toque o reintento después de un corte de internet): si ya se guardó,
+    // se devuelve el mismo resultado sin volver a registrarla.
+    const rid = entry[1] && p._rid ? 'rid_' + String(p._rid).slice(0, 80) : '';
+    if (rid) {
+      const prev = cache.get(rid);
+      if (prev) { const o = JSON.parse(prev); o.repetida = true; return o; }
+    }
     if (entry[1]) {
       lock = LockService.getScriptLock();
       lock.waitLock(20000);
+      if (rid) { const prev2 = cache.get(rid); if (prev2) { const o2 = JSON.parse(prev2); o2.repetida = true; return o2; } }
     }
-    const out = { ok: true, data: entry[0](p || {}) };
+    delete p._rid;
+    const out = { ok: true, data: entry[0](p) };
     const cods = Object.keys(_sync);
-    if (cods.length) out.sync = { productos: cods.map(function (c) { return _sync[c]; }) };
+    const tabs = Object.keys(_syncT);
+    if (cods.length || tabs.length) out.sync = {};
+    if (cods.length) out.sync.productos = cods.map(function (c) { return _sync[c]; });
+    if (tabs.length) {
+      out.sync.tablas = {};
+      tabs.forEach(function (t) { out.sync.tablas[t] = tablaPublica(t); });
+    }
+    if (entry[1]) cache.put('ver', Date.now() + '.' + Math.floor(Math.random() * 1e9), 21600); // cambia la "versión" de los datos: invalida reportes guardados
+    if (rid) { try { cache.put(rid, JSON.stringify(out), 1800); } catch (e) { /* resultado muy grande: no se guarda */ } }
     return out;
   } catch (e) {
     const msg = String(e && e.message ? e.message : e);
@@ -375,6 +406,22 @@ function fijarOperador(p) {
 function productos() {
   return { productos: strip(readAll('Productos')), ahora: now() };
 }
+/** Una tabla tal como la usa el navegador (las recetas con sus insumos ya leídos). */
+function tablaPublica(t) {
+  const rows = strip(readAll(t));
+  if (t === 'Recetas') rows.forEach(function (r) { let ins = []; try { ins = JSON.parse(r.Insumos || '[]'); } catch (e) { ins = []; } r.Insumos = ins; });
+  return rows;
+}
+/** Guarda unos minutos un resultado pesado (panel, reportes). Se descarta solo cuando cambia cualquier dato. */
+function conCache(clave, fn) {
+  const cache = CacheService.getScriptCache();
+  const k = 'c_' + (cache.get('ver') || '0') + '_' + clave;
+  const prev = cache.get(k);
+  if (prev) { try { return JSON.parse(prev); } catch (e) { /* se recalcula */ } }
+  const r = fn();
+  try { cache.put(k, JSON.stringify(r), 300); } catch (e) { /* muy grande para guardar: igual se devuelve */ }
+  return r;
+}
 
 function bootstrap() {
   return {
@@ -388,12 +435,7 @@ function bootstrap() {
     preciosLista: strip(readAll('PreciosLista')),
     promos: strip(readAll('Promociones')),
     servicios: strip(readAll('Servicios')),
-    recetas: strip(readAll('Recetas')).map(function (r) {
-      let ins = [];
-      try { ins = JSON.parse(r.Insumos || '[]'); } catch (e) { ins = []; }
-      r.Insumos = ins;
-      return r;
-    })
+    recetas: tablaPublica('Recetas')
   };
 }
 
@@ -517,8 +559,10 @@ function venta(p) {
   const cfg = cfgMap();
   const ctx = stockCtx();
   const clientes = readAll('Clientes');
-  const cli = clientes.find(function (c) { return c.ID === (p.clienteId || 'CLI-0000'); }) || clientes[0];
-  if (!cli) throw new Error('No hay clientes. Ejecutá setup().');
+  if (!clientes.length) throw new Error('No hay clientes. Ejecutá setup().');
+  // Si se eligió un cliente que ya no existe se avisa, en vez de facturar en silencio a otro.
+  const cli = clientes.find(function (c) { return c.ID === (p.clienteId || 'CLI-0000'); }) || (p.clienteId ? null : clientes[0]);
+  if (!cli) throw new Error('El cliente elegido ya no existe. Elegí otro cliente.');
   if (cli.Activo === 'NO') throw new Error('El cliente "' + cli.Nombre + '" está dado de baja.');
   const listas = readAll('ListasPrecios');
   const preciosLista = readAll('PreciosLista');
@@ -643,6 +687,7 @@ function devolverVenta(p) {
   const ctx = stockCtx();
   let total = 0;
   const resumen = [];
+  const cambiados = [];
   (p.items || []).forEach(function (x) {
     const cant = r3(num(x.cant));
     if (cant <= 0) return;
@@ -653,10 +698,13 @@ function devolverVenta(p) {
     total += monto;
     d.CantDev = r3(num(d.CantDev) + cant);
     resumen.push({ codigo: d.Codigo, producto: d.Producto, cant: cant, monto: monto });
-    if (p.reingresa !== false) mover(ctx, d.Codigo, cant, 'Devolución venta', p.id, p.motivo);
+    if (cambiados.indexOf(d) < 0) cambiados.push(d);
+    mover(ctx, d.Codigo, cant, 'Devolución venta', p.id, p.motivo);
+    // Mercadería que vuelve dañada: entra y sale como merma, así queda registrada la pérdida.
+    if (p.reingresa === false) ajusteEn(ctx, { codigo: d.Codigo, tipo: 'Merma', cantidad: cant, motivo: 'Devolución ' + p.id + ' sin reingreso' + (p.motivo ? ': ' + p.motivo : '') });
   });
   if (!resumen.length) throw new Error('No hay cantidades para devolver.');
-  det.forEach(function (d) { writeObj('DetalleVentas', d); });
+  cambiados.forEach(function (d) { writeObj('DetalleVentas', d); });
   const todo = det.every(function (d) { return num(d.CantDev) >= num(d.Cant); });
   v.Estado = todo ? 'Devuelta' : 'Devolución parcial';
   writeObj('Ventas', v);
@@ -691,12 +739,21 @@ function crearCompra(ctx, p) {
   const prov = readAll('Proveedores').find(function (x) { return x.ID === p.proveedorId; });
   if (!prov) throw new Error('Elegí un proveedor.');
   if (!p.items || !p.items.length) throw new Error('La compra no tiene productos.');
+  const fac = String(p.factura || '').trim();
+  if (fac && !p.confirmarFactura) {
+    const rep = readAll('Compras').find(function (c) { return c.ProveedorID === prov.ID && c.Estado !== 'Anulada' && sameKey(String(c.Factura).trim(), fac); });
+    // El navegador reconoce este aviso y pregunta antes de cargarla otra vez.
+    if (rep) throw new Error('FACTURA_REPETIDA|' + rep.ID + '|La factura ' + fac + ' de ' + prov.Nombre + ' ya está cargada en la compra ' + rep.ID + '.');
+  }
   const m0 = ctx.movs.length;
   let total = 0;
   const lineas = p.items.map(function (it) {
     const prod = ctx.byCode[it.codigo];
     if (!prod) throw new Error('Producto inexistente: ' + it.codigo);
     const lp = lineaPaquete(it, prod, prod.Costo);
+    // Lo que se acaba de cargar queda en el producto, para no tener que escribirlo de nuevo la próxima vez.
+    if (!prod.ProveedorID) prod.ProveedorID = prov.ID;
+    if (lp && !num(prod.UnidPaq)) prod.UnidPaq = lp.porPaq;
     const cant = lp ? lp.cant : r3(num(it.cant));
     const costo = lp ? lp.costo : round0(num(it.costo));
     if (cant <= 0) throw new Error('Cantidad inválida para ' + prod.Nombre);
@@ -737,10 +794,28 @@ function anularCompra(p) {
   if (!c) throw new Error('Compra no encontrada');
   if (c.Estado === 'Anulada') throw new Error('La compra ya está anulada.');
   const ctx = stockCtx();
+  const devueltoOrden = {};
   readAll('DetalleCompras').filter(function (r) { return r.CompraID === p.id; }).forEach(function (d) {
     const resto = r3(num(d.Cant) - num(d.CantDev));
     if (resto > 0) mover(ctx, d.Codigo, -resto, 'Anulación compra', p.id, p.motivo);
+    if (resto > 0 && c.OrdenID) devueltoOrden[d.Codigo] = r3((devueltoOrden[d.Codigo] || 0) + resto);
   });
+  // Si la compra venía de una orden, lo anulado vuelve a quedar pendiente en esa orden.
+  if (c.OrdenID) {
+    const o = readAll('Ordenes').find(function (r) { return r.ID === c.OrdenID; });
+    if (o && o.Estado !== 'Cancelada') {
+      const dets = readAll('DetalleOrdenes').filter(function (r) { return r.OrdenID === o.ID; });
+      dets.forEach(function (d) {
+        const q = devueltoOrden[d.Codigo];
+        if (!q) return;
+        d.Recibido = Math.max(0, r3(num(d.Recibido) - q));
+        writeObj('DetalleOrdenes', d);
+        devueltoOrden[d.Codigo] = 0;
+      });
+      o.Estado = dets.some(function (d) { return num(d.Recibido) > 0; }) ? 'Parcial' : 'Pendiente';
+      writeObj('Ordenes', o);
+    }
+  }
   c.Estado = 'Anulada';
   c.Obs = (c.Obs ? c.Obs + ' | ' : '') + 'Anulada' + (_op ? ' por ' + _op : '') + ': ' + (p.motivo || '');
   writeObj('Compras', c);
@@ -756,6 +831,7 @@ function devolverCompra(p) {
   const ctx = stockCtx();
   let total = 0;
   const resumen = [];
+  const cambiados = [];
   (p.items || []).forEach(function (x) {
     const cant = r3(num(x.cant));
     if (cant <= 0) return;
@@ -766,14 +842,17 @@ function devolverCompra(p) {
     total += monto;
     d.CantDev = r3(num(d.CantDev) + cant);
     resumen.push({ codigo: d.Codigo, producto: d.Producto, cant: cant, monto: monto });
+    if (cambiados.indexOf(d) < 0) cambiados.push(d);
     mover(ctx, d.Codigo, -cant, 'Devolución compra', p.id, p.motivo);
   });
   if (!resumen.length) throw new Error('No hay cantidades para devolver.');
-  det.forEach(function (d) { writeObj('DetalleCompras', d); });
+  cambiados.forEach(function (d) { writeObj('DetalleCompras', d); });
+  c.Estado = det.every(function (d) { return num(d.CantDev) >= num(d.Cant); }) ? 'Devuelta' : 'Devolución parcial';
+  writeObj('Compras', c);
   const did = 'DC-' + pad(nextSeq('devolucion'), 5);
   appendObjs('Devoluciones', [{ ID: did, Fecha: now(), Tipo: 'Compra', Ref: p.id, Total: total, Metodo: '', Motivo: p.motivo || '', Detalle: JSON.stringify(resumen), Operador: _op }]);
   flush(ctx);
-  return { id: did, total: total };
+  return { id: did, total: total, estado: c.Estado };
 }
 
 function crearOrden(p) {
@@ -834,12 +913,14 @@ function recibirOrden(p) {
     if (!det.some(function (d) { return d.Codigo === i.codigo; })) throw new Error('El producto ' + i.codigo + ' no pertenece a la orden.');
   });
   const ctx = stockCtx();
-  const r = crearCompra(ctx, { proveedorId: o.ProveedorID, factura: p.factura, items: items, ordenId: o.ID, obs: 'Recepción de ' + o.ID });
-  items.forEach(function (i) {
-    const d = det.find(function (x) { return x.Codigo === i.codigo; });
-    d.Recibido = r3(num(d.Recibido) + num(i.cant));
+  const r = crearCompra(ctx, { proveedorId: o.ProveedorID, factura: p.factura, confirmarFactura: p.confirmarFactura, items: items, ordenId: o.ID, obs: 'Recepción de ' + o.ID });
+  const cambiados = [];
+  r.items.forEach(function (i) { // cantidades ya en unidades (si se recibió por paquete)
+    const d = det.find(function (x) { return x.Codigo === i.Codigo; });
+    d.Recibido = r3(num(d.Recibido) + num(i.Cant));
+    if (cambiados.indexOf(d) < 0) cambiados.push(d);
   });
-  det.forEach(function (d) { writeObj('DetalleOrdenes', d); });
+  cambiados.forEach(function (d) { writeObj('DetalleOrdenes', d); });
   o.Estado = det.every(function (d) { return num(d.Recibido) >= num(d.Cant); }) ? 'Recibida' : 'Parcial';
   writeObj('Ordenes', o);
   flush(ctx);
@@ -962,8 +1043,9 @@ function upsertMany(t, list) {
   const rows = readAll(t);
   const keys = KEYS[t];
   const nuevos = [];
+  const cambiados = [];
   const precioLog = [];
-  const result = { creados: 0, actualizados: 0, errores: [] };
+  const result = { creados: 0, actualizados: 0, errores: [], claves: [] };
   list.forEach(function (d, idx) {
     try {
       d = Object.assign({}, d);
@@ -990,15 +1072,20 @@ function upsertMany(t, list) {
           precioLog.push({ ID: 'CP' + Date.now() + '-' + precioLog.length, Fecha: now(), Codigo: ex.Codigo, Producto: o.Nombre, Antes: round0(num(ex.Precio)), Despues: round0(num(o.Precio)), Motivo: 'Edición', Operador: _op });
         }
         Object.keys(o).forEach(function (k) { ex[k] = o[k]; });
+        if (cambiados.indexOf(ex) < 0) cambiados.push(ex);
         result.actualizados++;
       }
       else { rows.push(o); nuevos.push(o); result.creados++; }
-      d._clave = o[keys[0]];
+      result.claves.push(o[keys[0]]);
     } catch (e) {
       result.errores.push('Fila ' + (idx + 1) + ': ' + e.message);
     }
   });
-  if (result.creados || result.actualizados) writeTable(t, rows);
+  if (cambiados.length + nuevos.length <= 20) {
+    // Pocas filas (lo normal al guardar un formulario): se escriben solo esas, no toda la hoja.
+    cambiados.forEach(function (o) { writeObj(t, o); });
+    appendObjs(t, nuevos);
+  } else if (result.creados || result.actualizados) writeTable(t, rows);
   appendObjs('CambiosPrecio', precioLog);
   return result;
 }
@@ -1007,16 +1094,23 @@ function guardar(p) {
   const d = Object.assign({}, p.data);
   const stockInicial = num(d.StockInicial);
   delete d.StockInicial;
-  const esNuevo = p.tabla === 'Productos' && (!d.Codigo || !readAll('Productos').some(function (x) { return x.Codigo === d.Codigo; }));
+  const existe = p.tabla === 'Productos' && !!d.Codigo && readAll('Productos').some(function (x) { return x.Codigo === d.Codigo; });
+  // Un producto nuevo con un código ya usado pisaría al existente: se avisa en vez de sobrescribir.
+  if (p.nuevo && existe) throw new Error('Ya existe un producto con el código ' + d.Codigo + '. Buscalo en la lista o usá otro código.');
+  const esNuevo = p.tabla === 'Productos' && !existe;
   if (p.tabla === 'Productos' && !d.Codigo) d.Codigo = 'P' + pad(nextSeq('producto'), 5);
   const r = upsertMany(p.tabla, [d]);
   if (r.errores.length) throw new Error(r.errores[0].replace(/^Fila 1: /, ''));
-  if (p.tabla === 'Productos' && esNuevo && stockInicial > 0) {
-    const ctx = stockCtx();
-    ajusteEn(ctx, { codigo: d.Codigo, tipo: 'Stock inicial', cantidad: stockInicial, motivo: 'Alta de producto' });
-    flush(ctx);
-  }
-  return { codigo: d.Codigo || d.ID || '', creados: r.creados, actualizados: r.actualizados };
+  if (p.tabla === 'Productos') {
+    const prod = readAll('Productos').find(function (x) { return x.Codigo === d.Codigo; });
+    if (prod) _sync[prod.Codigo] = strip([prod])[0];
+    if (esNuevo && stockInicial > 0) {
+      const ctx = stockCtx();
+      ajusteEn(ctx, { codigo: d.Codigo, tipo: 'Stock inicial', cantidad: stockInicial, motivo: 'Alta de producto' });
+      flush(ctx);
+    }
+  } else _syncT[p.tabla] = 1;
+  return { codigo: d.Codigo || d.ID || r.claves[0] || '', creados: r.creados, actualizados: r.actualizados };
 }
 
 function eliminar(p) {
@@ -1029,12 +1123,19 @@ function eliminar(p) {
   if (!ex) throw new Error('Registro no encontrado');
   if (t === 'Clientes' && ex.ID === 'CLI-0000') throw new Error('El cliente ocasional no se puede eliminar.');
   if (t === 'ListasPrecios' && ex.Nombre === 'Minorista') throw new Error('La lista Minorista no se puede eliminar.');
+  if (t === 'ListasPrecios') {
+    const nCli = readAll('Clientes').filter(function (c) { return sameKey(c.Lista, ex.Nombre); }).length;
+    const nPre = readAll('PreciosLista').filter(function (r) { return sameKey(r.Lista, ex.Nombre); }).length;
+    if (nCli || nPre) throw new Error('La lista "' + ex.Nombre + '" está en uso (' + nCli + ' cliente(s), ' + nPre + ' precio(s) especiales). Cambiá esos clientes de lista y borrá sus precios antes de eliminarla.');
+  }
   if (SOFT_DELETE[t]) {
     ex.Activo = p.activo === 'SI' ? 'SI' : 'NO';
     writeObj(t, ex);
+    if (t === 'Productos') _sync[ex.Codigo] = strip([ex])[0]; else _syncT[t] = 1;
     return { estado: ex.Activo };
   }
   writeTable(t, rows.filter(function (r) { return !same(r); }));
+  _syncT[t] = 1;
   return { estado: 'Eliminado' };
 }
 
@@ -1051,9 +1152,18 @@ function importar(p) {
       const m = existentes.find(function (e) { return sameKey(e.Nombre, f.Nombre); });
       if (m) f.ID = m.ID;
     }
+    // Productos sin código: se reconocen por código de barras o por nombre, para no duplicarlos al reimportar.
+    if (p.tabla === 'Productos' && !f.Codigo) {
+      const bc = f.CodigoBarras ? String(f.CodigoBarras).trim() : '';
+      const m2 = (bc && existentes.find(function (e) { return e.CodigoBarras === bc || e.Codigo === bc; })) ||
+        (f.Nombre && existentes.find(function (e) { return sameKey(String(e.Nombre).trim(), String(f.Nombre).trim()); }));
+      if (m2) f.Codigo = m2.Codigo;
+    }
     return f;
   });
-  return upsertMany(p.tabla, lista);
+  const res = upsertMany(p.tabla, lista);
+  _syncT[p.tabla] = 1;
+  return res;
 }
 
 function exportar(p) {
@@ -1073,19 +1183,47 @@ function lineasVenta(desde, hasta) {
   const cat = {};
   readAll('Productos').forEach(function (p) { cat[p.Codigo] = p.Categoria || 'Sin categoría'; });
   const out = [];
+  // La mano de obra no tiene costo de mercadería. Su tasa de IVA se deduce del propio ticket (lo gravado a cada tasa
+  // menos los repuestos a esa tasa), así un cambio posterior de la configuración no altera los reportes viejos.
+  const detalle = readAll('DetalleVentas');
+  const ivaCfg = num(cfgMap().IVAManoObra);
+  const porTasa = {};
+  detalle.forEach(function (d) {
+    if (!ventas[d.VentaID]) return;
+    const t = num(d.IVA) === 5 || num(d.IVA) === 10 ? num(d.IVA) : 0;
+    const k = d.VentaID + '|' + t;
+    porTasa[k] = (porTasa[k] || 0) + num(d.Neto);
+  });
+  const tasaManoObra = function (v, mo) {
+    const libre = function (t, col) { return num(v[col]) - (porTasa[v.ID + '|' + t] || 0); };
+    if (libre(10, 'Gravada10') >= mo - 1) return 10;
+    if (libre(5, 'Gravada5') >= mo - 1) return 5;
+    if (libre(0, 'Exenta') >= mo - 1) return 0;
+    return ivaCfg === 5 || ivaCfg === 10 ? ivaCfg : 0;
+  };
   Object.keys(ventas).forEach(function (id) {
     const v = ventas[id];
-    if (num(v.ManoObra) > 0) out.push({ fecha: v.Fecha.slice(0, 10), ventaId: v.ID, cliente: v.Cliente, codigo: 'MANO-OBRA', producto: 'Mano de obra: ' + (v.Servicio || 'servicio'), categoria: 'Mano de obra', cant: 1, neto: num(v.ManoObra), costo: 0 });
+    const mo = num(v.ManoObra);
+    const tasaMO = mo > 0 ? tasaManoObra(v, mo) : 0;
+    if (mo > 0) out.push({
+      fecha: v.Fecha.slice(0, 10), ventaId: v.ID, cliente: v.Cliente, codigo: 'MANO-OBRA', producto: 'Mano de obra: ' + (v.Servicio || 'servicio'),
+      categoria: 'Mano de obra', cant: 1, neto: mo, costo: 0, iva: round0(mo * tasaMO / (100 + tasaMO)), descuento: 0, ganancia: round0(mo * 100 / (100 + tasaMO))
+    });
   });
-  readAll('DetalleVentas').forEach(function (d) {
+  detalle.forEach(function (d) {
     const v = ventas[d.VentaID];
     if (!v) return;
     const cant = r3(num(d.Cant) - num(d.CantDev));
     if (cant <= 0) return;
     const neto = round0(num(d.Neto) * cant / num(d.Cant));
+    const costo = round0(num(d.Costo) * cant);
+    const tasa = num(d.IVA) === 5 || num(d.IVA) === 10 ? num(d.IVA) : 0;
     out.push({
       fecha: v.Fecha.slice(0, 10), ventaId: v.ID, cliente: v.Cliente, codigo: d.Codigo, producto: d.Producto,
-      categoria: cat[d.Codigo] || 'Sin categoría', cant: cant, neto: neto, costo: round0(num(d.Costo) * cant)
+      categoria: cat[d.Codigo] || 'Sin categoría', cant: cant, neto: neto, costo: costo,
+      iva: round0(neto * tasa / (100 + tasa)),
+      descuento: round0(num(d.Descuento) * cant / num(d.Cant)),
+      ganancia: round0((neto - costo) * 100 / (100 + tasa)) // sin IVA: el impuesto no es ganancia
     });
   });
   return { ventas: ventas, lineas: out };
@@ -1097,7 +1235,7 @@ function agrupar(lineas, keyFn, init) {
     const k = keyFn(l);
     if (!m[k]) m[k] = Object.assign({ total: 0, margen: 0, cant: 0 }, init(l));
     m[k].total += l.neto;
-    m[k].margen += l.neto - l.costo;
+    m[k].margen += l.ganancia;
     m[k].cant = r3(m[k].cant + l.cant);
   });
   return Object.keys(m).map(function (k) { return m[k]; });
@@ -1106,6 +1244,9 @@ function agrupar(lineas, keyFn, init) {
 function reporte(p) {
   const desde = p.desde || shiftDate(29);
   const hasta = p.hasta || shiftDate(0);
+  return conCache('rep_' + desde + '_' + hasta, function () { return reporteCalc(desde, hasta); });
+}
+function reporteCalc(desde, hasta) {
   const r = lineasVenta(desde, hasta);
   const L = r.lineas;
   const tickets = {};
@@ -1131,27 +1272,31 @@ function reporte(p) {
   });
   const total = L.reduce(function (a, l) { return a + l.neto; }, 0);
   const costo = L.reduce(function (a, l) { return a + l.costo; }, 0);
-  let iva = 0;
-  Object.keys(r.ventas).forEach(function (id) { iva += num(r.ventas[id].IVA5) + num(r.ventas[id].IVA10); });
-  const descuentos = Object.keys(r.ventas).reduce(function (a, id) { return a + num(r.ventas[id].Descuento); }, 0);
+  const ganancia = L.reduce(function (a, l) { return a + l.ganancia; }, 0);
+  // IVA y descuentos ya descuentan lo devuelto (antes salían de la venta original).
+  const iva = L.reduce(function (a, l) { return a + l.iva; }, 0);
+  const descuentos = L.reduce(function (a, l) { return a + l.descuento; }, 0);
   const devol = readAll('Devoluciones').filter(function (d) { return d.Tipo === 'Venta' && enRango(d.Fecha, desde, hasta); })
     .reduce(function (a, d) { return a + num(d.Total); }, 0);
   return {
     desde: desde, hasta: hasta,
-    totales: { ventas: total, tickets: Object.keys(tickets).length, costo: costo, margen: total - costo, iva: iva, descuentos: descuentos, devoluciones: devol },
+    totales: { ventas: total, tickets: Object.keys(tickets).length, costo: costo, margen: ganancia, iva: iva, descuentos: descuentos, devoluciones: devol },
     porDia: porDia, porProducto: porProducto, porCategoria: porCategoria, porCliente: porCliente,
     porMetodo: Object.keys(metodos).map(function (m) { return { metodo: m, total: metodos[m] }; }).sort(function (a, b) { return b.total - a.total; })
   };
 }
 
 function dashboard() {
+  return conCache('dash_' + shiftDate(0), dashboardCalc);
+}
+function dashboardCalc() {
   const hoy = shiftDate(0);
   const mes = hoy.slice(0, 7) + '-01';
   const ini14 = shiftDate(13);
   const desde = ini14 < mes ? ini14 : mes;
   const r = lineasVenta(desde, hoy);
   const suma = function (arr) { return arr.reduce(function (a, l) { return a + l.neto; }, 0); };
-  const margen = function (arr) { return arr.reduce(function (a, l) { return a + l.neto - l.costo; }, 0); };
+  const margen = function (arr) { return arr.reduce(function (a, l) { return a + l.ganancia; }, 0); };
   const cuenta = function (arr) { const s = {}; arr.forEach(function (l) { s[l.ventaId] = 1; }); return Object.keys(s).length; };
   const lHoy = r.lineas.filter(function (l) { return l.fecha === hoy; });
   const lMes = r.lineas.filter(function (l) { return l.fecha >= mes; });
@@ -1220,23 +1365,6 @@ function alertas() {
     .sort(function (a, b) { return num(a.stock) - num(b.stock); });
 }
 
-function ordenesSugeridas(p) {
-  const prods = {};
-  readAll('Productos').forEach(function (x) { prods[x.Codigo] = x; });
-  const grupos = {};
-  const sinProveedor = [];
-  (p.items || []).forEach(function (it) {
-    const prod = prods[it.codigo];
-    if (!prod || num(it.cant) <= 0) return;
-    if (!prod.ProveedorID) { sinProveedor.push(prod.Nombre); return; }
-    (grupos[prod.ProveedorID] = grupos[prod.ProveedorID] || []).push({ codigo: it.codigo, cant: it.cant });
-  });
-  const creadas = Object.keys(grupos).map(function (pid) {
-    return crearOrden({ proveedorId: pid, items: grupos[pid], obs: 'Reposición sugerida' }).orden.ID;
-  });
-  return { creadas: creadas, sinProveedor: sinProveedor };
-}
-
 /**
  * Pedido de compra armado desde la lista de productos: alternativa a cargar la orden a mano.
  * items: [{codigo, cant, costo?, proveedorId?}]. Si un producto no trae proveedor se usa el habitual
@@ -1273,7 +1401,7 @@ function pedidoCompra(p) {
 /** Ventas del rango; con "q" busca por ticket, cliente, RUC, operador, observación o producto. */
 function buscarVentas(p) {
   const q = String(p.q || '').toLowerCase().trim();
-  let rows = readAll('Ventas').filter(function (v) { return enRango(v.Fecha, p.desde, p.hasta); });
+  let rows = readAll('Ventas').filter(function (v) { return enRango(v.Fecha, p.desde, p.hasta) && (!p.clienteId || v.ClienteID === p.clienteId); });
   if (q) {
     const ids = {};
     readAll('DetalleVentas').forEach(function (d) {
@@ -1348,7 +1476,13 @@ function ajustarPrecios(p) {
   if (!n) throw new Error('Ningún producto cambiaría de precio con esos filtros.');
   writeTable('Productos', prods);
   appendObjs('CambiosPrecio', ctx.precios);
-  return { cambiados: n };
+  _syncT.Productos = 1;
+  // Los precios fijos por lista no se tocan: se avisa cuántos productos los tienen para revisarlos a mano.
+  const cambiadosCod = {};
+  ctx.precios.forEach(function (c) { cambiadosCod[c.Codigo] = 1; });
+  const fijos = {};
+  readAll('PreciosLista').forEach(function (r) { if (cambiadosCod[r.Codigo]) fijos[r.Codigo] = 1; });
+  return { cambiados: n, conPrecioFijo: Object.keys(fijos).length };
 }
 
 // ---------------------------------------------------------------- configuración y respaldos
@@ -1398,7 +1532,7 @@ function respaldoDiario(p) {
 
 // ---------------------------------------------------------------- fotos de productos e inteligencia artificial
 
-const APP_VERSION = '2.0.0';
+const APP_VERSION = '2.1.0';
 const IA_MAX_DIA = 30; // tope de fotos mejoradas por día: evita gastos inesperados si la clave es de pago
 const IA_PROMPT = 'Edit this product photo: keep the product exactly as it is (shape, colors, text and details) and place it centered on a clean pure white background with a soft natural shadow, professional e-commerce catalog style. Do not add, remove or change anything on the product.';
 const IA = {
@@ -1425,8 +1559,9 @@ function iaEstado() {
   return out;
 }
 function iaPublico() {
+  if (!iaHabilitada()) return { listo: false, activo: '', version: APP_VERSION, habilitada: false };
   const e = iaEstado();
-  return { listo: e.listo, activo: e.activo, version: e.version };
+  return { listo: e.listo, activo: e.activo, version: e.version, habilitada: true };
 }
 function guardarIA(p) {
   const pr = iaProps();
