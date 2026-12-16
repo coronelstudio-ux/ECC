@@ -44,7 +44,11 @@ function call(action, payload) {
     google.script.run
       .withSuccessHandler(r => {
         bar(false);
-        if (r && r.ok) { if (r.sync && r.sync.productos) mergeProds(r.sync.productos); return resolve(r.data); }
+        if (r && r.ok) {
+          if (r.sync && r.sync.productos) mergeProds(r.sync.productos);
+          if (r.sync && r.sync.tablas) applyTablas(r.sync.tablas);
+          return resolve(r.data);
+        }
         if (r && r.error === 'SESION') { showLogin('La sesión venció. Ingresá de nuevo.'); return reject(new Error('Sesión vencida')); }
         reject(new Error(r ? r.error : 'Sin respuesta'));
       })
@@ -68,14 +72,25 @@ function mergeProds(list) {
   });
   if (nuevo) drawDatalist();
 }
+/* Tablas chicas que el servidor devuelve completas después de guardar: así no hace falta recargar todo. */
+const TABLA_ESTADO = { Clientes: 'clientes', Proveedores: 'provs', ListasPrecios: 'listas', PreciosLista: 'preciosLista', Promociones: 'promos', Recetas: 'recetas' };
+function applyTablas(t) {
+  Object.keys(t).forEach(k => {
+    if (k === 'Productos') { S.prods = t[k]; S.syncedAt = Date.now(); drawDatalist(); }
+    else if (TABLA_ESTADO[k]) S[TABLA_ESTADO[k]] = t[k];
+  });
+}
+/* Identificador único de una operación: si se manda dos veces (doble toque, corte de internet), el servidor la registra una sola vez. */
+const newRid = () => Date.now().toString(36) + Math.random().toString(36).slice(2, 10);
 /* Trae solo el stock y los precios actuales (una sola lectura en el servidor). */
 async function syncProds() {
   const r = await call('productos');
   S.prods = r.productos;
+  S.syncedAt = Date.now();
   setSkew(r.ahora);
   drawDatalist();
 }
-const CLIENT_VERSION = '2.0.0';
+const CLIENT_VERSION = '2.1.0';
 /* Detecta archivos sin actualizar o dañados (lo más común al pegar a mano en Apps Script) y lo dice con claridad. */
 function checkInstall(b) {
   const faltan = ['ClientCore', 'ClientSales', 'ClientStock', 'ClientAdmin'].filter(f => (window.CS_FILES || []).indexOf(f) < 0);
@@ -93,9 +108,11 @@ function checkInstall(b) {
   if (msgs.length) { el.textContent = 'Instalación incompleta: ' + msgs.join(' ') + ' Revisá los archivos y volvé a implementar (Implementar → Gestionar implementaciones → Editar → Nueva versión).'; el.hidden = false; }
 }
 async function load() {
-  const b = await call('bootstrap');
+  applyBoot(await call('bootstrap'));
+}
+function applyBoot(b) {
   setSkew(b.ahora);
-  S.loadedAt = Date.now();
+  S.loadedAt = S.syncedAt = Date.now();
   checkInstall(b);
   S.cfg = b.cfg; S.prods = b.productos; S.clientes = b.clientes; S.provs = b.proveedores;
   S.ia = b.ia || {}; S.listas = b.listas; S.preciosLista = b.preciosLista; S.promos = b.promos; S.recetas = b.recetas;
@@ -103,7 +120,11 @@ async function load() {
 }
 /* Ejecuta una acción mostrando errores como aviso. Devuelve undefined si falló. */
 async function act(fn) {
-  try { return await fn(); } catch (e) { toast(e.message, true); }
+  // El botón tocado (o los del formulario enviado con Enter) queda desactivado mientras se guarda: evita cargar dos veces.
+  const el = document.activeElement;
+  const btns = (el && el.form ? Array.from(el.form.querySelectorAll('button')) : el && el.tagName === 'BUTTON' ? [el] : []).filter(b => !b.disabled);
+  btns.forEach(b => { b.disabled = true; });
+  try { return await fn(); } catch (e) { toast(e.message, true); } finally { btns.forEach(b => { b.disabled = false; }); }
 }
 
 /* ===== Avisos y ventanas ===== */
@@ -152,8 +173,12 @@ function fieldHTML(f, v) {
   }
   return `<label class="fld ${f.full ? 'full' : ''}"><span>${esc(f.label)}</span>${inp}${f.extra || ''}</label>`;
 }
+/* Los campos marcados "adv" (poco usados) van plegados en "Más opciones" para que el formulario sea corto. */
 function formHTML(fields, vals) {
-  return '<div class="form">' + fields.map(f => fieldHTML(f, vals[f.k] !== undefined ? vals[f.k] : (f.def !== undefined ? f.def : ''))).join('') + '</div>';
+  const h = f => fieldHTML(f, vals[f.k] !== undefined ? vals[f.k] : (f.def !== undefined ? f.def : ''));
+  const adv = fields.filter(f => f.adv);
+  return '<div class="form">' + fields.filter(f => !f.adv).map(h).join('') + '</div>' +
+    (adv.length ? `<details class="more-opts"><summary>Más opciones</summary><div class="form">${adv.map(h).join('')}</div></details>` : '');
 }
 function readForm(fields) {
   const o = {};
@@ -456,9 +481,10 @@ async function go(view) {
   const main = $('#main');
   main.innerHTML = '<p class="muted">Cargando…</p>';
   try {
-    // Con dos personas usando el sistema, el stock y los precios cambian solos: se refrescan al entrar.
-    if (Date.now() - S.loadedAt > 120000) await load();
-    else if (FRESH.indexOf(view) >= 0) await syncProds();
+    // La pantalla se muestra enseguida con lo que ya está cargado. Si pasó un rato largo, se actualiza todo antes;
+    // si no, el stock y los precios se refrescan en segundo plano (al cobrar siempre se usan datos al día).
+    if (Date.now() - S.loadedAt > 600000) await load();
+    else if (FRESH.indexOf(view) >= 0 && Date.now() - (S.syncedAt || 0) > 20000) syncProds().catch(() => {});
     await VIEWS[view](main);
   } catch (e) { if (e.message !== 'Sesión vencida') main.innerHTML = `<div class="card bad">${esc(e.message)}</div>`; }
 }
@@ -536,7 +562,8 @@ $('#loginForm').addEventListener('submit', e => {
       bar(false); btn.disabled = false;
       if (!r.ok) { $('#loginErr').textContent = r.error; return; }
       S.token = r.token;
-      try { await load(); } catch (err) { $('#loginErr').textContent = err.message; return; }
+      // El ingreso ya trae todos los datos: no hace falta una segunda consulta.
+      try { if (r.boot) applyBoot(r.boot); else await load(); } catch (err) { $('#loginErr').textContent = err.message; return; }
       $('#login').hidden = true; $('#app').hidden = false;
       try { S.held = JSON.parse(store.get('held') || '[]'); } catch (err) { S.held = []; }
       go(S.view || 'ventas');

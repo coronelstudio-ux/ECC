@@ -1021,7 +1021,7 @@ function upsertMany(t, list) {
   const nuevos = [];
   const cambiados = [];
   const precioLog = [];
-  const result = { creados: 0, actualizados: 0, errores: [] };
+  const result = { creados: 0, actualizados: 0, errores: [], claves: [] };
   list.forEach(function (d, idx) {
     try {
       d = Object.assign({}, d);
@@ -1052,7 +1052,7 @@ function upsertMany(t, list) {
         result.actualizados++;
       }
       else { rows.push(o); nuevos.push(o); result.creados++; }
-      d._clave = o[keys[0]];
+      result.claves.push(o[keys[0]]);
     } catch (e) {
       result.errores.push('Fila ' + (idx + 1) + ': ' + e.message);
     }
@@ -1086,7 +1086,7 @@ function guardar(p) {
       flush(ctx);
     }
   } else _syncT[p.tabla] = 1;
-  return { codigo: d.Codigo || d.ID || '', creados: r.creados, actualizados: r.actualizados };
+  return { codigo: d.Codigo || d.ID || r.claves[0] || '', creados: r.creados, actualizados: r.actualizados };
 }
 
 function eliminar(p) {
