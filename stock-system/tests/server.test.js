@@ -225,9 +225,11 @@ test('alertas de stock mínimo y órdenes sugeridas', () => {
   const a = ok('alertas');
   const taz = a.find(x => x.codigo === 'TAZ');
   assert.ok(taz && taz.sugerida >= 7, 'sugiere al menos hasta 2x el mínimo');
-  const r = ok('ordenesSugeridas', { items: [{ codigo: 'TAZ', cant: taz.sugerida }, { codigo: 'CIN', cant: 5 }] });
-  assert.strictEqual(r.creadas.length, 1);
-  assert.strictEqual(JSON.stringify(r.sinProveedor), '["Cinta"]');
+  // La reposición sugerida se pide con el mismo pedido de compra que se arma desde Productos.
+  const r = ok('pedidoCompra', { items: [{ codigo: 'TAZ', cant: taz.sugerida }] });
+  assert.strictEqual(r.ordenes.length, 1);
+  fail('pedidoCompra', { items: [{ codigo: 'CIN', cant: 5 }] }, /Elegí un proveedor/);
+  fail('ordenesSugeridas', {}, /Acción desconocida/);
 });
 
 test('reportes y dashboard', () => {
@@ -460,6 +462,17 @@ test('fotos: guardar el producto no pierde la foto', () => {
   assert.strictEqual(prod('CAJ').Foto, f);
 });
 
+test('IA: apagada por defecto, el código queda pero no se puede usar', () => {
+  const b = ok('bootstrap');
+  assert.strictEqual(b.ia.habilitada, false);
+  assert.ok(b.ia.version, 'la versión sigue disponible para verificar la instalación');
+  fail('iaEstado', {}, /desactivada/);
+  fail('guardarIA', { activo: '' }, /desactivada/);
+  fail('mejorarFoto', { imagen: 'x' }, /desactivada/);
+  ctx.PropertiesService.getScriptProperties().setProperty('IA_HABILITADA', 'SI');
+  assert.strictEqual(ok('bootstrap').ia.habilitada, true);
+});
+
 test('IA: configurar, no exponer claves y validar', () => {
   assert.strictEqual(ok('iaEstado').listo, false);
   assert.strictEqual(ok('bootstrap').ia.listo, false);
@@ -631,6 +644,79 @@ test('portabilidad: sin ID de hoja ajeno y setup crea la hoja si el script es in
   const msg = c.setup();
   assert.match(msg, /Hoja: https/);
   assert.ok(c.login('1234').ok, 'funciona sobre la hoja recién creada');
+});
+
+test('v2.1: cargas repetidas, datos que no se vuelven a pedir y reportes sin IVA', () => {
+  const c = makeContext(); c.setup();
+  const tk = c.login('1234').token;
+  const A = (a, p) => c.api(tk, a, p);
+  const OK = (a, p) => { const r = A(a, p); assert.ok(r.ok, a + ': ' + r.error); return r; };
+  const NO = (a, p, re) => { const r = A(a, p); assert.ok(!r.ok, a + ' debía fallar'); if (re) assert.match(r.error, re); return r; };
+  const P = cod => OK('bootstrap').data.productos.find(x => x.Codigo === cod);
+
+  // guardar una tabla chica devuelve la tabla completa: el navegador no recarga todo
+  const g = OK('guardar', { tabla: 'Proveedores', data: { Nombre: 'Prov A' } });
+  assert.ok(g.sync && g.sync.tablas && g.sync.tablas.Proveedores.length === 1);
+  const prov = g.sync.tablas.Proveedores[0].ID;
+  const gp = OK('guardar', { tabla: 'Productos', nuevo: true, data: { Codigo: 'VAS', Nombre: 'Vaso', Costo: 11000, Precio: 22000, IVA: 10, StockInicial: 10 } });
+  assert.strictEqual(gp.sync.productos[0].Stock, 10, 'el producto guardado vuelve en la respuesta');
+  NO('guardar', { tabla: 'Productos', nuevo: true, data: { Codigo: 'VAS', Nombre: 'Otro' } }, /Ya existe un producto/);
+  assert.strictEqual(P('VAS').Nombre, 'Vaso', 'no se pisó el producto existente');
+
+  // doble toque en Cobrar: la segunda vez devuelve la misma venta y no descuenta stock otra vez
+  const v = { items: [{ codigo: 'VAS', cant: 2 }], pagos: [{ metodo: 'Efectivo', monto: 44000 }], _rid: 'abc-1' };
+  const v1 = OK('venta', v), v2 = OK('venta', v);
+  assert.strictEqual(v2.data.venta.ID, v1.data.venta.ID);
+  assert.ok(v2.repetida);
+  assert.strictEqual(P('VAS').Stock, 8);
+  NO('venta', { clienteId: 'CLI-9999', items: [{ codigo: 'VAS', cant: 1 }], pagos: [{ metodo: 'Efectivo', monto: 22000 }] }, /ya no existe/);
+
+  // devolución sin reingreso: el stock no cambia y queda la merma registrada
+  OK('devolverVenta', { id: v1.data.venta.ID, items: [{ codigo: 'VAS', cant: 1 }], reingresa: false, motivo: 'roto' });
+  assert.strictEqual(P('VAS').Stock, 8);
+  assert.ok(OK('listar', { tabla: 'Ajustes' }).data.some(a => a.Tipo === 'Merma' && a.Codigo === 'VAS'));
+
+  // reporte: ganancia sin IVA y neto de devoluciones; se actualiza después de cada operación
+  let rep = OK('reporte', {}).data.totales;
+  assert.strictEqual(rep.ventas, 22000);
+  assert.strictEqual(rep.iva, 2000);
+  assert.strictEqual(rep.margen, 10000, '(22000 - 11000) sin el 10%');
+  OK('venta', { items: [{ codigo: 'VAS', cant: 1 }], pagos: [{ metodo: 'Efectivo', monto: 22000 }] });
+  rep = OK('reporte', {}).data.totales;
+  assert.strictEqual(rep.ventas, 44000, 'el reporte guardado se descartó al vender');
+
+  // factura repetida: se avisa y solo se carga si se confirma; el producto aprende proveedor y paquete
+  const cp = { proveedorId: prov, factura: 'F-1', items: [{ codigo: 'VAS', paq: 1, porPaq: 6, costoPaq: 60000 }] };
+  OK('compra', cp);
+  assert.strictEqual(P('VAS').ProveedorID, prov);
+  assert.strictEqual(P('VAS').UnidPaq, 6);
+  NO('compra', cp, /^FACTURA_REPETIDA\|C-/);
+  const c2 = OK('compra', Object.assign({ confirmarFactura: true }, cp)).data.compra.ID;
+  const dv = OK('devolverCompra', { id: c2, items: [{ codigo: 'VAS', cant: 2 }] });
+  assert.strictEqual(dv.data.estado, 'Devolución parcial');
+
+  // anular una compra que vino de una orden deja otra vez pendiente lo anulado
+  const o = OK('crearOrden', { proveedorId: prov, items: [{ codigo: 'VAS', cant: 5 }] }).data.orden.ID;
+  const rc = OK('recibirOrden', { id: o, factura: 'F-2' }).data;
+  assert.strictEqual(rc.estado, 'Recibida');
+  OK('anularCompra', { id: rc.compra.ID, motivo: 'error' });
+  const ord = OK('listar', { tabla: 'Ordenes' }).data.find(x => x.ID === o);
+  assert.strictEqual(ord.Estado, 'Pendiente');
+
+  // lista de precios en uso no se borra
+  OK('guardar', { tabla: 'Clientes', data: { Nombre: 'Ana', Lista: 'Mayorista' } });
+  NO('eliminar', { tabla: 'ListasPrecios', key: { Nombre: 'Mayorista' } }, /en uso/);
+
+  // importar sin código: reconoce el producto por código de barras o nombre y no lo duplica
+  OK('guardar', { tabla: 'Productos', data: { Codigo: 'PLA', CodigoBarras: '555', Nombre: 'Plato', Precio: 5000 } });
+  const im = OK('importar', { tabla: 'Productos', filas: [{ CodigoBarras: '555', Precio: 6000 }, { Nombre: 'vaso', Precio: 23000 }] }).data;
+  assert.strictEqual(im.creados, 0);
+  assert.strictEqual(P('PLA').Precio, 6000);
+  assert.strictEqual(P('VAS').Precio, 23000);
+
+  // ajuste masivo avisa cuántos tienen precio fijo por lista
+  OK('guardar', { tabla: 'PreciosLista', data: { Lista: 'Mayorista', Codigo: 'PLA', Precio: 5500 } });
+  assert.strictEqual(OK('ajustarPrecios', { porcentaje: 10 }).data.conPrecioFijo, 1);
 });
 
 test('Manifest.gs está al día con los archivos HTML', () => {
